@@ -1,6 +1,8 @@
 # OpusFile
 
-App de Android para guardar audio y video de YouTube, YouTube Music, TikTok, Instagram, Facebook, X y muchos sitios más.
+App de Android para guardar audio y video de YouTube, YouTube Music, Spotify, SoundCloud, TikTok, Instagram, Facebook, X y muchos sitios más.
+
+> Spotify cifra su audio: OpusFile lee el nombre y artista de la canción en Spotify y descarga esa misma canción desde YouTube Music.
 
 ## Instalar
 

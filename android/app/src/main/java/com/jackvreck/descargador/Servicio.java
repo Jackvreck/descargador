@@ -149,6 +149,8 @@ public class Servicio extends Service {
             String ruta = r.callAttr("get", "ruta").toString();
             String nombre = r.callAttr("get", "nombre").toString();
             String ext = r.callAttr("get", "ext").toString();
+            PyObject notaPy = r.callAttr("get", "nota");
+            String nota = notaPy == null ? "" : notaPy.toString();
             t.titulo = nombre;
             t.texto = "Guardando…";
             avisar(true);
@@ -158,7 +160,7 @@ public class Servicio extends Service {
             } catch (Throwable ignorado) {
             }
             Historial.agregar(this, nombre, uri == null ? null : uri.toString(), ext, true);
-            notifFinal(true, nombre, uri, ext);
+            notifFinal(true, nota.isEmpty() ? nombre : nombre + "\n⚠️ " + nota, uri, ext);
         } catch (Throwable e) {
             String msg = Motor.mensajeDe(e);
             Historial.agregar(this, msg, null, null, false);

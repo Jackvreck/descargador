@@ -88,7 +88,7 @@ public class MainActivity extends Activity implements Servicio.Oyente {
         caja.setBackground(Ui.redondo(this, Ui.CAMPO, 14));
         caja.setPadding(dp(4), 0, dp(4), 0);
         campo = new EditText(this);
-        campo.setHint("Pega un enlace (YouTube, TikTok, Instagram…)");
+        campo.setHint("Pega un enlace (YouTube, Spotify, TikTok…)");
         campo.setHintTextColor(Ui.TENUE);
         campo.setTextColor(Color.WHITE);
         campo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
@@ -182,7 +182,7 @@ public class MainActivity extends Activity implements Servicio.Oyente {
         recientes.setOrientation(LinearLayout.VERTICAL);
         col.addView(recientes);
 
-        TextView truco = Ui.texto(this, "Tip: desde YouTube, TikTok o Instagram toca Compartir → OpusFile "
+        TextView truco = Ui.texto(this, "Tip: desde YouTube, Spotify, SoundCloud, TikTok o Instagram toca Compartir → OpusFile "
                 + "para elegir calidad sin abrir la app.", 12, Ui.TENUE, false);
         truco.setPadding(dp(2), dp(18), dp(2), 0);
         col.addView(truco);

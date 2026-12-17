@@ -19,6 +19,7 @@ import uuid
 from urllib.parse import parse_qs, urlparse
 
 import motor
+import spotify
 
 CALIDAD_AUDIO = {"alta": 192, "media": 128, "baja": 64}      # kbps del MP3
 CALIDAD_VIDEO = {"alta": 1080, "media": 720, "baja": 480}    # altura máxima del video
@@ -106,6 +107,9 @@ def extraer_url(texto):
     enlaces = re.findall(r"https?://\S+", texto)
     if enlaces:
         return enlaces[0].rstrip(").,!?»\"'")
+    m = re.search(r"spotify:(track|album|playlist):[A-Za-z0-9]+", texto)
+    if m:
+        return m.group(0)
     if PERMITIR_ARCHIVOS and texto.startswith("file://"):
         return texto
     if re.match(r"^(www\.|m\.|music\.|vm\.|vt\.)?[\w-]+\.[a-z]{2,}/", texto):
@@ -161,6 +165,15 @@ def _titulo_limpio(info):
     return t
 
 
+def _es_musica(info):
+    return (info.get("extractor_key") or "").lower().startswith(("soundcloud", "bandcamp"))
+
+
+def _tiene_video(info):
+    formatos = info.get("formats") or [info]
+    return any(f.get("vcodec") not in ("none",) for f in formatos) and not _es_musica(info)
+
+
 def _artista(info):
     artistas = (info.get("artists") or info.get("creators")
                 or [info.get("artist") or info.get("creator") or ""])
@@ -175,7 +188,7 @@ def nombre_y_etiquetas(info, url):
     """YouTube Music: 'Artista - Canción'. Lo demás: el título del video."""
     import yt_dlp
     artista, principal = _artista(info)
-    if es_youtube_music(url):
+    if es_youtube_music(url) or _es_musica(info):
         titulo = (info.get("track") or info.get("title") or "Canción").strip()
         if artista and not (_solo_letras(principal) and _solo_letras(principal) in _solo_letras(titulo)):
             nombre = f"{artista} - {titulo}"
@@ -191,7 +204,7 @@ def nombre_y_etiquetas(info, url):
 # ---------------------------------------------------------------- errores
 def mensaje_de_error(error):
     t = str(error).lower()
-    if "escribe el tiempo" in t or "fragmento" in t:
+    if "escribe el tiempo" in t or "fragmento" in t or "spotify" in t or "youtube music" in t:
         return str(error)
     if "unsupported url" in t or "is not a valid url" in t or "no se encontró un enlace" in t:
         return "Ese enlace no es compatible. Copia el enlace de la publicación o video."
@@ -218,12 +231,12 @@ def mensaje_de_error(error):
 
 
 # ---------------------------------------------------------------- caché de análisis
-def _cache_poner(url, info):
+def _cache_poner(url, datos):
     with _CACHE_LOCK:
         ahora = time.time()
         for k in [k for k, (t, _) in _CACHE.items() if ahora - t > _CACHE_VIDA]:
             del _CACHE[k]
-        _CACHE[url] = (ahora, info)
+        _CACHE[url] = (ahora, datos)
 
 
 def _cache_sacar(url):
@@ -235,25 +248,37 @@ def _cache_sacar(url):
 
 
 # ---------------------------------------------------------------- formatos y tamaños
-def _formato_video(altura):
-    h = f"[height<=?{altura}]"
-    return (f"bv*[vcodec^=avc1]{h}+ba[ext=m4a]/"
-            f"bv*[ext=mp4]{h}+ba[ext=m4a]/"
-            f"b[ext=mp4]{h}/"
-            f"bv*{h}+ba/b{h}/b")
+# Preferir H.264 (se reproduce en todos los celulares), luego VP9, y AV1 solo si no hay otra cosa
+_AVC = "[vcodec~='^(avc|h264)']"
+_VP9 = "[vcodec~='^vp0?9']"
+_NO_AV1 = "[vcodec!~=?'^av0?1']"
+_FORMATO_VIDEO = (f"bv*{_AVC}+ba[ext=m4a]/bv*{_AVC}+ba/b{_AVC}/"
+                  f"bv*{_VP9}+ba[ext=m4a]/bv*{_VP9}+ba/b{_VP9}/"
+                  f"bv*{_NO_AV1}+ba[ext=m4a]/bv*{_NO_AV1}+ba/b{_NO_AV1}/"
+                  "bv*+ba/b")
+
+
+def _orden_video(altura):
+    # "res" es el lado más corto: 1080 sirve igual para videos verticales (TikTok, Reels)
+    return [f"res:{altura}"]
 
 
 _FORMATO_AUDIO = "ba[ext=m4a]/ba/b"
 
 
-def _tamano(ydl, info, spec):
+def _tamano_video(info, altura):
+    import yt_dlp
+    dur = info.get("duration") or 0
     try:
-        elegidos = ydl._select_formats(info.get("formats") or [], ydl.build_format_selector(spec))
+        y = yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "logger": _Silencio(),
+                              "format_sort": _orden_video(altura)})
+        copia = {"id": info.get("id"), "formats": [dict(f) for f in info.get("formats") or []]}
+        y.sort_formats(copia)
+        elegidos = y._select_formats(copia["formats"], y.build_format_selector(_FORMATO_VIDEO))
     except Exception:
         return 0
     if not elegidos:
         return 0
-    dur = info.get("duration") or 0
     total = 0
     for f in elegidos[0].get("requested_formats") or [elegidos[0]]:
         s = f.get("filesize") or f.get("filesize_approx")
@@ -284,33 +309,88 @@ def _entradas(info, url_original):
     return urls, titulos
 
 
+def _resolver(url, ydl, aviso=None):
+    """
+    Averigua qué hay detrás de un enlace. Devuelve:
+      {"lista": True, "titulo", "urls", "titulos"}                       si es una lista
+      {"lista": False, "info", "nombre", "etiquetas", "fuente"}          si es un solo archivo
+    Se guarda en caché para no repetir el trabajo entre el menú y la descarga.
+    """
+    guardado = _cache_sacar(url)
+    if guardado is not None:
+        return guardado
+
+    if spotify.es_spotify(url):
+        tipo, _ = spotify.tipo_e_id(url)
+        if tipo != "track":
+            nombre, canciones = spotify.lista(url)
+            datos = {"lista": True, "titulo": nombre,
+                     "urls": [u for u, _ in canciones], "titulos": [t for _, t in canciones]}
+            _cache_poner(url, datos)
+            return datos
+        if aviso:
+            aviso.progreso(-1, "Buscando en YouTube Music…")
+        c = spotify.cancion(url)
+        yurl = spotify.buscar_en_youtube_music(ydl, c["titulo"], c["artistas"], c["duracion"])
+        info = ydl.extract_info(yurl, download=False)
+        artista = ", ".join(c["artistas"])
+        nombre = f"{artista} - {c['titulo']}" if artista else c["titulo"]
+        import yt_dlp
+        nombre = yt_dlp.utils.sanitize_filename(nombre)[:150].strip() or "Canción"
+        datos = {"lista": False, "info": info, "nombre": nombre, "fuente": "Spotify",
+                 "etiquetas": {"title": c["titulo"], "artist": artista}}
+        _cache_poner(url, datos)
+        return datos
+
+    info = ydl.extract_info(url, download=False)
+    if _es_lista(info):
+        urls, titulos = _entradas(info, url)
+        datos = {"lista": True, "titulo": info.get("title") or "Lista", "urls": urls, "titulos": titulos}
+    else:
+        nombre, etiquetas = nombre_y_etiquetas(info, url)
+        fuente = (info.get("extractor_key") or "").replace("Youtube", "YouTube").replace("Tab", "")
+        if es_youtube_music(url):
+            fuente = "YouTube Music"
+        datos = {"lista": False, "info": info, "nombre": nombre, "etiquetas": etiquetas, "fuente": fuente}
+    _cache_poner(url, datos)
+    return datos
+
+
 def analizar(texto):
     """Información para el menú de compartir: título, duración y peso de cada calidad."""
     import yt_dlp
     url = extraer_url(texto)
-    if "://" not in url:
+    if "://" not in url and not url.startswith("spotify:"):
         raise RuntimeError(mensaje_de_error("no se encontró un enlace"))
     logger = _Silencio()
     try:
         with yt_dlp.YoutubeDL(_base(logger)) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if _es_lista(info):
-                urls, titulos = _entradas(info, url)
-                return {"tipo": "lista", "url": url, "titulo": info.get("title") or "Lista",
-                        "cantidad": len(urls), "urls": urls, "titulos": titulos}
-            _cache_poner(url, info)
-            dur = int(info.get("duration") or 0)
-            tam_audio = [int(dur * CALIDAD_AUDIO[c] * 125) for c in _ORDEN]
-            tam_video = [_tamano(ydl, info, _formato_video(CALIDAD_VIDEO[c])) for c in _ORDEN]
+            datos = _resolver(url, ydl)
+        if datos["lista"]:
+            return {"tipo": "lista", "url": url, "titulo": datos["titulo"],
+                    "cantidad": len(datos["urls"]), "urls": datos["urls"], "titulos": datos["titulos"]}
+        info = datos["info"]
+        dur = int(info.get("duration") or 0)
+        tam_audio = [int(dur * CALIDAD_AUDIO[c] * 125) for c in _ORDEN]
+        hay_video = _tiene_video(info) and datos["fuente"] != "Spotify"
+        tam_video = [_tamano_video(info, CALIDAD_VIDEO[c]) for c in _ORDEN] if hay_video else [0, 0, 0]
     except Exception as e:
         raise RuntimeError(mensaje_de_error(f"{e} {logger.ultimo_error}")) from None
 
-    nombre, _ = nombre_y_etiquetas(info, url)
-    sitio = (info.get("extractor_key") or "").replace("Youtube", "YouTube").replace("Tab", "")
-    return {"tipo": "video", "url": url, "titulo": nombre, "sitio": sitio,
+    return {"tipo": "video", "url": url, "titulo": datos["nombre"], "sitio": datos["fuente"],
             "duracion": dur, "duracion_texto": _reloj(dur) if dur else "",
-            "tam_audio": tam_audio, "tam_video": tam_video,
+            "tam_audio": tam_audio, "tam_video": tam_video, "tiene_video": hay_video,
             "lista_url": _url_de_lista(url)}
+
+
+def _codec_video(ruta):
+    try:
+        r = subprocess.run([_nativo("libffprobe.so"), "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=codec_name", "-of", "csv=p=0", ruta],
+                           capture_output=True, text=True, timeout=30)
+        return r.stdout.strip().lower()
+    except Exception:
+        return ""
 
 
 # ---------------------------------------------------------------- ffmpeg
@@ -409,7 +489,7 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
     tipo = "video" if str(tipo).lower() == "video" else "audio"
     calidad = str(calidad).lower() if str(calidad).lower() in _ORDEN else "alta"
     url = extraer_url(texto)
-    if "://" not in url:
+    if "://" not in url and not url.startswith("spotify:"):
         raise RuntimeError(mensaje_de_error("no se encontró un enlace"))
     try:
         ini, fin = _segundos(desde), _segundos(hasta)
@@ -425,17 +505,16 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
     logger = _Silencio()
     opciones = _base(logger)
     try:
-        info = _cache_sacar(url)
-        if info is None:
-            aviso.progreso(-1, "Buscando…")
-            with yt_dlp.YoutubeDL(opciones) as ydl:
-                info = ydl.extract_info(url, download=False)
-            if _es_lista(info):
-                shutil.rmtree(trabajo, ignore_errors=True)
-                urls, titulos = _entradas(info, url)
-                return {"lista": urls, "titulos": titulos, "titulo": info.get("title") or "Lista"}
+        aviso.progreso(-1, "Buscando…")
+        with yt_dlp.YoutubeDL(opciones) as ydl:
+            datos = _resolver(url, ydl, aviso)
+        if datos["lista"]:
+            shutil.rmtree(trabajo, ignore_errors=True)
+            return {"lista": datos["urls"], "titulos": datos["titulos"], "titulo": datos["titulo"]}
 
-        nombre, etiquetas = nombre_y_etiquetas(info, url)
+        info, nombre, etiquetas = datos["info"], datos["nombre"], dict(datos["etiquetas"])
+        if tipo == "video" and (not _tiene_video(info) or datos["fuente"] == "Spotify"):
+            tipo = "audio"  # SoundCloud, Spotify…: solo hay audio
         dur = info.get("duration") or 0
         if ini and dur and ini >= dur:
             raise RuntimeError("El inicio del fragmento es mayor que la duración.")
@@ -469,7 +548,8 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
         if tipo == "audio":
             opciones["format"] = _FORMATO_AUDIO
         else:
-            opciones["format"] = _formato_video(CALIDAD_VIDEO[calidad])
+            opciones["format"] = _FORMATO_VIDEO
+            opciones["format_sort"] = _orden_video(CALIDAD_VIDEO[calidad])
             opciones["merge_output_format"] = "mp4"
 
         aviso.progreso(0, "Descargando…")
@@ -498,6 +578,10 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
         shutil.rmtree(trabajo, ignore_errors=True)
         raise RuntimeError(mensaje_de_error(f"{e} {logger.ultimo_error}")) from None
 
+    nota = ""
+    if tipo == "video" and _codec_video(destino) in ("av1", "libdav1d"):
+        nota = "Este video solo existe en formato AV1; algunos celulares no lo reproducen."
+
     aviso.progreso(100, "Listo")
     return {"ruta": destino, "nombre": os.path.basename(destino),
-            "ext": destino.rsplit(".", 1)[-1]}
+            "ext": destino.rsplit(".", 1)[-1], "nota": nota}

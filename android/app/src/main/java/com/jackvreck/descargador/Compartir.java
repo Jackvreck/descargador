@@ -34,6 +34,7 @@ public class Compartir extends Activity {
     private String enlace;
     private TextView titulo, detalle;
     private LinearLayout filaAudio, filaVideo, cajaFragmento, cajaLista;
+    private TextView etiquetaVideo;
     private TextView[] subA = new TextView[3], subV = new TextView[3];
     private Switch interruptorFragmento, interruptorLista;
     private EditText desde, hasta;
@@ -104,9 +105,11 @@ public class Compartir extends Activity {
         filaAudio = fila("audio", SUB_AUDIO, subA);
         hoja.addView(filaAudio);
 
-        hoja.addView(Ui.etiqueta(this, "🎬  Video · MP4"));
+        etiquetaVideo = Ui.etiqueta(this, "🎬  Video · MP4");
+        hoja.addView(etiquetaVideo);
         filaVideo = fila("video", SUB_VIDEO, subV);
         hoja.addView(filaVideo);
+        if (enlace.contains("spotify")) ocultarVideo();
 
         // Fragmento
         interruptorFragmento = interruptor("✂️  Solo una parte");
@@ -176,6 +179,12 @@ public class Compartir extends Activity {
         return f;
     }
 
+    /** Spotify, SoundCloud…: solo tienen audio. */
+    private void ocultarVideo() {
+        etiquetaVideo.setVisibility(View.GONE);
+        filaVideo.setVisibility(View.GONE);
+    }
+
     private static String acortar(String s) {
         s = s.trim().replace("https://", "").replace("http://", "");
         return s.length() > 60 ? s.substring(0, 60) + "…" : s;
@@ -224,6 +233,7 @@ public class Compartir extends Activity {
                 long[] ta = largos(r.callAttr("get", "tam_audio"));
                 long[] tv = largos(r.callAttr("get", "tam_video"));
                 listaUrl = r.callAttr("get", "lista_url").toString();
+                boolean hayVideo = r.callAttr("get", "tiene_video").toBoolean();
                 runOnUiThread(() -> {
                     titulo.setText(tituloVideo);
                     String d = sitio + (dur.isEmpty() ? "" : "  ·  " + dur);
@@ -234,6 +244,7 @@ public class Compartir extends Activity {
                         if (tv[k] > 0) subV[k].setText(SUB_VIDEO[k] + "\n" + Ui.tamano(tv[k]));
                     }
                     if (!listaUrl.isEmpty()) cajaLista.setVisibility(View.VISIBLE);
+                    if (!hayVideo) ocultarVideo();
                 });
             } catch (Throwable e) {
                 String msg = Motor.mensajeDe(e);
