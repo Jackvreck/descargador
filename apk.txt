@@ -1,0 +1,124 @@
++ export JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64
++ JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64
++ mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
++ cp native/out/libffmpeg.so native/out/libffprobe.so native/out/libqjs.so android/app/src/main/jniLibs/arm64-v8a/
++ curl -fsSL --retry 3 -o android/app/src/main/assets/yt-dlp.zip https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp
++ ls -la android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
+android/app/src/main/assets:
+total 3020
+drwxr-xr-x 2 runner runner    4096 Dec 17 19:29 .
+drwxr-xr-x 7 runner runner    4096 Dec 17 19:29 ..
+-rw-r--r-- 1 runner runner 3080686 Dec 17 19:29 yt-dlp.zip
+
+android/app/src/main/jniLibs/arm64-v8a:
+total 8984
+drwxr-xr-x 2 runner runner    4096 Dec 17 19:29 .
+drwxr-xr-x 3 runner runner    4096 Dec 17 19:29 ..
+-rwxr-xr-x 1 runner runner 4009168 Dec 17 19:29 libffmpeg.so
+-rwxr-xr-x 1 runner runner 3965040 Dec 17 19:29 libffprobe.so
+-rwxr-xr-x 1 runner runner 1212136 Dec 17 19:29 libqjs.so
++ which python3.12
+/opt/hostedtoolcache/Python/3.12.16/x64/bin/python3.12
++ python3.12 --version
+Python 3.12.16
++ wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip -O /tmp/gradle.zip
++ unzip -q /tmp/gradle.zip -d /tmp
++ cd android
++ /tmp/gradle-8.9/bin/gradle assembleRelease --no-daemon --stacktrace
+
+Welcome to Gradle 8.9!
+
+Here are the highlights of this release:
+ - Enhanced Error and Warning Messages
+ - IDE Integration Improvements
+ - Daemon JVM Information
+
+For more details see https://docs.gradle.org/8.9/release-notes.html
+
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:extractReleasePythonBuildPackages
+
+> Task :app:installReleasePythonRequirements
+Chaquopy: Installing for arm64-v8a
+Looking in indexes: https://pypi.org/simple, https://chaquo.com/pypi-13.1
+Collecting certifi
+  Downloading certifi-2026.11.20-py3-none-any.whl.metadata (2.5 kB)
+Collecting mutagen
+  Downloading mutagen-1.48.1-py3-none-any.whl.metadata (1.8 kB)
+Downloading certifi-2026.11.20-py3-none-any.whl (127 kB)
+Downloading mutagen-1.48.1-py3-none-any.whl (195 kB)
+Installing collected packages: mutagen, certifi
+
+Successfully installed certifi-2026.11.20 mutagen-1.48.1
+
+> Task :app:mergeReleasePythonSources
+> Task :app:generateReleasePythonProxies
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preReleaseBuild UP-TO-DATE
+> Task :app:javaPreCompileRelease
+> Task :app:checkReleaseAarMetadata
+> Task :app:generateReleaseResValues
+> Task :app:mapReleaseSourceSetPaths
+> Task :app:generateReleaseResources
+> Task :app:packageReleaseResources
+> Task :app:mergeReleaseResources
+> Task :app:createReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksRelease
+> Task :app:parseReleaseLocalResources
+> Task :app:processReleaseMainManifest
+> Task :app:processReleaseManifest
+> Task :app:extractProguardFiles
+> Task :app:generateReleasePythonJniLibs
+> Task :app:mergeReleaseJniLibFolders
+> Task :app:processReleaseManifestForPackage
+> Task :app:checkReleaseDuplicateClasses
+> Task :app:mergeReleaseNativeLibs
+> Task :app:mergeReleaseStartupProfile
+> Task :app:mergeReleaseArtProfile
+> Task :app:processReleaseResources
+> Task :app:mergeReleaseShaders
+
+> Task :app:stripReleaseDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libchaquopy_java.so, libcrypto_chaquopy.so, libcrypto_python.so, libffmpeg.so, libffprobe.so, libpython3.12.so, libqjs.so, libsqlite3_chaquopy.so, libsqlite3_python.so, libssl_chaquopy.so, libssl_python.so.
+
+> Task :app:desugarReleaseFileDependencies
+
+> Task :app:compileReleaseJavaWithJavac
+Note: /home/runner/work/descargador/descargador/android/app/src/main/java/com/jackvreck/descargador/Servicio.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+
+> Task :app:generateReleaseLintVitalReportModel
+> Task :app:extractReleaseNativeSymbolTables
+> Task :app:dexBuilderRelease
+> Task :app:mergeReleaseNativeDebugMetadata NO-SOURCE
+> Task :app:compileReleaseShaders NO-SOURCE
+> Task :app:generateReleaseAssets UP-TO-DATE
+> Task :app:mergeReleaseGlobalSynthetics
+> Task :app:mergeExtDexRelease
+> Task :app:generateReleasePythonMiscAssets
+> Task :app:generateReleasePythonRequirementsAssets
+> Task :app:generateReleasePythonSourceAssets
+> Task :app:generateReleasePythonBuildAssets
+> Task :app:mergeDexRelease
+> Task :app:mergeReleaseAssets
+> Task :app:compileReleaseArtProfile
+> Task :app:extractReleaseVersionControlInfo
+> Task :app:processReleaseJavaRes NO-SOURCE
+> Task :app:compressReleaseAssets
+> Task :app:collectReleaseDependencies
+> Task :app:mergeReleaseJavaResource
+> Task :app:sdkReleaseDependencyData
+> Task :app:validateSigningRelease
+> Task :app:writeReleaseAppMetadata
+> Task :app:writeReleaseSigningConfigVersions
+> Task :app:optimizeReleaseResources
+> Task :app:packageRelease
+> Task :app:createReleaseApkListingFileRedirect
+> Task :app:lintVitalAnalyzeRelease
+> Task :app:lintVitalReportRelease
+> Task :app:lintVitalRelease
+> Task :app:assembleRelease
+
+BUILD SUCCESSFUL in 46s
+55 actionable tasks: 55 executed
