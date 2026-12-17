@@ -8,9 +8,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,29 +20,28 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.Button;
+import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.List;
 
 public class MainActivity extends Activity implements Servicio.Oyente {
-    private static final int FONDO = Color.parseColor("#0E0F14");
-    private static final int TARJETA = Color.parseColor("#1A1C24");
-    private static final int CAMPO = Color.parseColor("#262833");
-    private static final int GRIS = Color.parseColor("#9AA0B0");
-    private static final int VERDE = Color.parseColor("#1DB954");
-    private static final int ROJO = Color.parseColor("#F0353F");
-    private static final int ROSA = Color.parseColor("#FF3D7A");
+    private static final String[] CALIDADES = {"alta", "media", "baja"};
+    private static final String[] SUB_AUDIO = {"192 kbps", "128 kbps", "64 kbps"};
+    private static final String[] SUB_VIDEO = {"1080p", "720p", "480p"};
 
-    private EditText campo;
-    private LinearLayout tarjetaEstado, lista;
-    private TextView estadoTitulo, estadoTexto, motorTexto;
-    private ProgressBar barra;
+    private EditText campo, desde, hasta;
+    private Ui.Segmento tipo, calidad;
+    private Switch fragmento;
+    private LinearLayout cajaFragmento, enCurso, recientes;
+    private TextView tituloEnCurso, motorTexto;
     private SharedPreferences prefs;
 
     @Override
@@ -52,191 +50,245 @@ public class MainActivity extends Activity implements Servicio.Oyente {
         prefs = getSharedPreferences("app", MODE_PRIVATE);
         setContentView(construir());
         pedirPermisos();
+        Motor.precalentar(this);
         cargarVersionMotor();
+    }
+
+    private int dp(float v) {
+        return Ui.dp(this, v);
     }
 
     // ------------------------------------------------------------ interfaz
 
     private View construir() {
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(FONDO);
+        scroll.setBackgroundColor(Ui.FONDO);
         scroll.setFillViewport(true);
-
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(20), dp(28), dp(20), dp(24));
+        col.setPadding(dp(18), dp(22), dp(18), dp(20));
         scroll.addView(col);
 
-        TextView titulo = texto("Descargador", 30, Color.WHITE, true);
-        col.addView(titulo);
-        TextView sub = texto("Música y videos de YouTube", 15, GRIS, false);
-        sub.setPadding(0, dp(2), 0, dp(20));
-        col.addView(sub);
-
-        // Campo del enlace
-        LinearLayout tarjeta = tarjeta();
-        campo = new EditText(this);
-        campo.setHint("Pega aquí el enlace de YouTube");
-        campo.setHintTextColor(GRIS);
-        campo.setTextColor(Color.WHITE);
-        campo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        campo.setSingleLine(true);
-        campo.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        campo.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        campo.setPadding(dp(14), dp(14), dp(14), dp(14));
-        campo.setBackground(redondo(CAMPO, 12));
-        tarjeta.addView(campo, new LinearLayout.LayoutParams(-1, -2));
-
-        LinearLayout filaPegar = new LinearLayout(this);
-        filaPegar.setOrientation(LinearLayout.HORIZONTAL);
-        filaPegar.setPadding(0, dp(10), 0, 0);
-        Button pegar = boton("📋  Pegar", CAMPO, 15);
-        pegar.setOnClickListener(v -> pegarDelPortapapeles(true));
-        Button limpiar = boton("✕  Borrar", CAMPO, 15);
-        limpiar.setOnClickListener(v -> campo.setText(""));
-        filaPegar.addView(pegar, pesoUno(dp(46), 0, dp(5)));
-        filaPegar.addView(limpiar, pesoUno(dp(46), dp(5), 0));
-        tarjeta.addView(filaPegar);
-        col.addView(tarjeta);
-
-        // Botones MP3 / MP4
-        LinearLayout filaBotones = new LinearLayout(this);
-        filaBotones.setOrientation(LinearLayout.HORIZONTAL);
-        filaBotones.setPadding(0, dp(14), 0, dp(4));
-        Button mp3 = boton("🎵\nMP3\nmúsica", VERDE, 20);
-        mp3.setOnClickListener(v -> descargar("mp3"));
-        Button mp4 = boton("🎬\nMP4\nvideo", ROJO, 20);
-        mp4.setOnClickListener(v -> descargar("mp4"));
-        filaBotones.addView(mp3, pesoUno(dp(130), 0, dp(6)));
-        filaBotones.addView(mp4, pesoUno(dp(130), dp(6), 0));
-        col.addView(filaBotones);
-
-        // Estado de la descarga actual
-        tarjetaEstado = tarjeta();
-        estadoTitulo = texto("", 16, Color.WHITE, true);
-        estadoTitulo.setMaxLines(2);
-        estadoTitulo.setEllipsize(TextUtils.TruncateAt.END);
-        tarjetaEstado.addView(estadoTitulo);
-        barra = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        barra.setMax(100);
-        barra.setProgressTintList(android.content.res.ColorStateList.valueOf(ROSA));
-        barra.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ROSA));
-        LinearLayout.LayoutParams pb = new LinearLayout.LayoutParams(-1, dp(10));
-        pb.setMargins(0, dp(10), 0, dp(6));
-        tarjetaEstado.addView(barra, pb);
-        estadoTexto = texto("", 14, GRIS, false);
-        tarjetaEstado.addView(estadoTexto);
-        LinearLayout.LayoutParams le = new LinearLayout.LayoutParams(-1, -2);
-        le.setMargins(0, dp(12), 0, 0);
-        col.addView(tarjetaEstado, le);
-        tarjetaEstado.setVisibility(View.GONE);
-
-        // Truco de compartir
-        LinearLayout truco = tarjeta();
-        truco.addView(texto("💡 Más rápido", 15, Color.WHITE, true));
-        TextView t = texto("En YouTube o YouTube Music toca Compartir y elige "
-                + "\"Descargar MP3\" o \"Descargar MP4\". Se descarga solo, sin abrir esta app.", 14, GRIS, false);
-        t.setPadding(0, dp(4), 0, 0);
-        truco.addView(t);
-        LinearLayout.LayoutParams lt = new LinearLayout.LayoutParams(-1, -2);
-        lt.setMargins(0, dp(12), 0, 0);
-        col.addView(truco, lt);
-
-        // Últimas descargas
+        // Encabezado
         LinearLayout cab = new LinearLayout(this);
         cab.setOrientation(LinearLayout.HORIZONTAL);
         cab.setGravity(Gravity.CENTER_VERTICAL);
-        cab.setPadding(0, dp(22), 0, dp(6));
-        TextView h = texto("Últimas descargas", 17, Color.WHITE, true);
-        cab.addView(h, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView borrar = texto("Limpiar", 14, GRIS, false);
-        borrar.setPadding(dp(10), dp(6), 0, dp(6));
-        borrar.setOnClickListener(v -> {
-            Historial.borrar(this);
-            refrescarLista();
-        });
-        cab.addView(borrar);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        cab.addView(logo, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        TextView nombre = Ui.texto(this, "OpusFile", 24, Color.WHITE, true);
+        nombre.setPadding(dp(10), 0, 0, 0);
+        cab.addView(nombre);
         col.addView(cab);
-        lista = new LinearLayout(this);
-        lista.setOrientation(LinearLayout.VERTICAL);
-        col.addView(lista);
 
-        // Pie: versión del motor
-        motorTexto = texto("Motor: cargando…", 12, GRIS, false);
+        // Enlace + pegar
+        LinearLayout caja = new LinearLayout(this);
+        caja.setOrientation(LinearLayout.HORIZONTAL);
+        caja.setGravity(Gravity.CENTER_VERTICAL);
+        caja.setBackground(Ui.redondo(this, Ui.CAMPO, 14));
+        caja.setPadding(dp(4), 0, dp(4), 0);
+        campo = new EditText(this);
+        campo.setHint("Pega un enlace (YouTube, TikTok, Instagram…)");
+        campo.setHintTextColor(Ui.TENUE);
+        campo.setTextColor(Color.WHITE);
+        campo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        campo.setSingleLine(true);
+        campo.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        campo.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        campo.setBackground(null);
+        campo.setPadding(dp(10), dp(14), dp(6), dp(14));
+        caja.addView(campo, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView pegar = Ui.texto(this, "Pegar", 14, Color.WHITE, true);
+        pegar.setPadding(dp(14), dp(9), dp(14), dp(9));
+        pegar.setBackground(Ui.redondo(this, Ui.LINEA, 10));
+        pegar.setOnClickListener(v -> {
+            if (campo.getText().length() > 0) campo.setText("");
+            else pegarDelPortapapeles(true);
+        });
+        caja.addView(pegar);
+        LinearLayout.LayoutParams lc = new LinearLayout.LayoutParams(-1, -2);
+        lc.setMargins(0, dp(18), 0, 0);
+        col.addView(caja, lc);
+        campo.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            public void afterTextChanged(android.text.Editable s) {
+                pegar.setText(s.length() > 0 ? "Borrar" : "Pegar");
+            }
+        });
+
+        // Tipo y calidad
+        int tipoGuardado = prefs.getInt("tipo", 0);
+        col.addView(Ui.etiqueta(this, "Formato"));
+        tipo = new Ui.Segmento(this, new String[]{"🎵  Audio", "🎬  Video"}, null, tipoGuardado, i -> {
+            calidad.subtitulos(i == 1 ? SUB_VIDEO : SUB_AUDIO);
+            prefs.edit().putInt("tipo", i).apply();
+        });
+        col.addView(tipo.vista);
+        col.addView(Ui.etiqueta(this, "Calidad"));
+        calidad = new Ui.Segmento(this, new String[]{"Alta", "Media", "Baja"},
+                tipoGuardado == 1 ? SUB_VIDEO : SUB_AUDIO, prefs.getInt("calidad", 0),
+                i -> prefs.edit().putInt("calidad", i).apply());
+        col.addView(calidad.vista);
+
+        // Fragmento
+        fragmento = new Switch(this);
+        fragmento.setText("✂️  Solo una parte");
+        fragmento.setTextColor(Color.WHITE);
+        fragmento.setTextSize(15);
+        fragmento.setPadding(dp(2), dp(14), 0, dp(6));
+        col.addView(fragmento);
+        cajaFragmento = new LinearLayout(this);
+        cajaFragmento.setOrientation(LinearLayout.HORIZONTAL);
+        desde = Ui.campoTiempo(this, "Desde 0:00");
+        hasta = Ui.campoTiempo(this, "Hasta 1:30");
+        cajaFragmento.addView(desde, Ui.peso(this, -2, 0, 5));
+        cajaFragmento.addView(hasta, Ui.peso(this, -2, 5, 0));
+        cajaFragmento.setVisibility(View.GONE);
+        col.addView(cajaFragmento);
+        fragmento.setOnCheckedChangeListener((CompoundButton b, boolean si) ->
+                cajaFragmento.setVisibility(si ? View.VISIBLE : View.GONE));
+
+        // Botón principal
+        TextView descargar = Ui.texto(this, "Descargar", 17, Color.WHITE, true);
+        descargar.setGravity(Gravity.CENTER);
+        descargar.setBackground(Ui.degradado(this, 16));
+        descargar.setOnClickListener(v -> descargar());
+        LinearLayout.LayoutParams lb = new LinearLayout.LayoutParams(-1, dp(56));
+        lb.setMargins(0, dp(16), 0, 0);
+        col.addView(descargar, lb);
+
+        // En curso
+        tituloEnCurso = Ui.etiqueta(this, "En curso");
+        col.addView(tituloEnCurso);
+        enCurso = new LinearLayout(this);
+        enCurso.setOrientation(LinearLayout.VERTICAL);
+        col.addView(enCurso);
+
+        // Recientes
+        LinearLayout cabR = new LinearLayout(this);
+        cabR.setOrientation(LinearLayout.HORIZONTAL);
+        cabR.setGravity(Gravity.BOTTOM);
+        cabR.addView(Ui.etiqueta(this, "Recientes"), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView limpiar = Ui.texto(this, "Limpiar", 12, Ui.TENUE, false);
+        limpiar.setPadding(dp(10), dp(8), dp(2), dp(6));
+        limpiar.setOnClickListener(v -> {
+            Historial.borrar(this);
+            refrescarRecientes();
+        });
+        cabR.addView(limpiar);
+        col.addView(cabR);
+        recientes = new LinearLayout(this);
+        recientes.setOrientation(LinearLayout.VERTICAL);
+        col.addView(recientes);
+
+        TextView truco = Ui.texto(this, "Tip: desde YouTube, TikTok o Instagram toca Compartir → OpusFile "
+                + "para elegir calidad sin abrir la app.", 12, Ui.TENUE, false);
+        truco.setPadding(dp(2), dp(18), dp(2), 0);
+        col.addView(truco);
+
+        motorTexto = Ui.texto(this, "", 11, Ui.TENUE, false);
         motorTexto.setGravity(Gravity.CENTER);
-        motorTexto.setPadding(0, dp(24), 0, 0);
+        motorTexto.setPadding(0, dp(14), 0, 0);
         motorTexto.setOnClickListener(v -> buscarActualizacion());
         col.addView(motorTexto);
-
         return scroll;
     }
 
-    private void refrescarLista() {
-        lista.removeAllViews();
-        List<Historial.Item> items = Historial.leer(this);
-        if (items.isEmpty()) {
-            lista.addView(texto("Todavía no hay descargas.", 14, GRIS, false));
-            return;
-        }
-        for (Historial.Item it : items) {
-            String icono = !it.ok ? "⚠️" : "mp4".equals(it.ext) ? "🎬" : "🎵";
-            TextView fila = texto(icono + "   " + it.nombre, 15, it.ok ? Color.WHITE : GRIS, false);
-            fila.setMaxLines(2);
-            fila.setEllipsize(TextUtils.TruncateAt.END);
-            fila.setPadding(dp(14), dp(12), dp(14), dp(12));
-            fila.setBackground(redondo(TARJETA, 12));
+    private void refrescarEnCurso() {
+        List<Trabajo> lista = Servicio.copia();
+        enCurso.removeAllViews();
+        tituloEnCurso.setVisibility(lista.isEmpty() ? View.GONE : View.VISIBLE);
+        int mostrados = 0;
+        for (Trabajo t : lista) {
+            if (mostrados++ >= 6) break;
+            LinearLayout f = new LinearLayout(this);
+            f.setOrientation(LinearLayout.VERTICAL);
+            f.setPadding(dp(14), dp(10), dp(14), dp(10));
+            f.setBackground(Ui.redondo(this, Ui.TARJETA, 12));
+            TextView n = Ui.texto(this, ("video".equals(t.tipo) ? "🎬  " : "🎵  ") + t.titulo, 14, Color.WHITE, false);
+            n.setSingleLine(true);
+            n.setEllipsize(TextUtils.TruncateAt.END);
+            f.addView(n);
+            ProgressBar b = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            b.setMax(100);
+            b.setProgressTintList(ColorStateList.valueOf(Ui.ROSA));
+            b.setIndeterminateTintList(ColorStateList.valueOf(Ui.ROSA));
+            b.setIndeterminate(!t.activo || t.pct < 0);
+            if (t.pct >= 0) b.setProgress(t.pct);
+            if (!t.activo) b.setVisibility(View.INVISIBLE);
+            LinearLayout.LayoutParams lb = new LinearLayout.LayoutParams(-1, dp(6));
+            lb.setMargins(0, dp(6), 0, dp(4));
+            f.addView(b, lb);
+            String txt = t.texto + (t.activo && t.pct >= 0 && t.pct < 100 ? "  " + t.pct + "%" : "");
+            f.addView(Ui.texto(this, txt, 12, Ui.GRIS, false));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
             lp.setMargins(0, 0, 0, dp(6));
-            if (it.ok && !it.uri.isEmpty()) fila.setOnClickListener(v -> abrir(it));
-            lista.addView(fila, lp);
+            enCurso.addView(f, lp);
+        }
+        if (lista.size() > 6) {
+            enCurso.addView(Ui.texto(this, "+ " + (lista.size() - 6) + " más en cola", 12, Ui.GRIS, false));
         }
     }
 
-    private void refrescarEstado() {
-        boolean activo;
-        String tit, txt;
-        int pct, cola;
-        synchronized (Servicio.estado) {
-            activo = Servicio.estado.activo;
-            tit = Servicio.estado.titulo;
-            txt = Servicio.estado.texto;
-            pct = Servicio.estado.pct;
-            cola = Servicio.estado.enCola;
+    private void refrescarRecientes() {
+        recientes.removeAllViews();
+        List<Historial.Item> items = Historial.leer(this);
+        if (items.isEmpty()) {
+            recientes.addView(Ui.texto(this, "Aún no hay descargas.", 13, Ui.TENUE, false));
+            return;
         }
-        tarjetaEstado.setVisibility(activo ? View.VISIBLE : View.GONE);
-        if (!activo) return;
-        estadoTitulo.setText(tit);
-        String linea = txt;
-        if (pct >= 0 && pct <= 100) linea += "  " + pct + "%";
-        if (cola > 0) linea += "   ·   " + cola + " en cola";
-        estadoTexto.setText(linea);
-        barra.setIndeterminate(pct < 0 || pct > 100);
-        if (pct >= 0 && pct <= 100) barra.setProgress(pct);
+        for (Historial.Item it : items) {
+            String icono = !it.ok ? "⚠️  " : "mp4".equals(it.ext) ? "🎬  " : "🎵  ";
+            TextView fila = Ui.texto(this, icono + it.nombre, 14, it.ok ? Color.WHITE : Ui.GRIS, false);
+            fila.setSingleLine(true);
+            fila.setEllipsize(TextUtils.TruncateAt.END);
+            fila.setPadding(dp(14), dp(12), dp(14), dp(12));
+            fila.setBackground(Ui.redondo(this, Ui.TARJETA, 12));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.setMargins(0, 0, 0, dp(6));
+            if (it.ok && !it.uri.isEmpty()) fila.setOnClickListener(v -> abrir(it));
+            recientes.addView(fila, lp);
+        }
     }
 
     @Override
     public void cambio() {
-        refrescarEstado();
-        if (!Servicio.estado.activo) refrescarLista();
+        int antes = enCurso.getChildCount();
+        refrescarEnCurso();
+        if (enCurso.getChildCount() < antes || Servicio.copia().isEmpty()) refrescarRecientes();
     }
 
     // ------------------------------------------------------------ acciones
 
-    private void descargar(String modo) {
+    private void descargar() {
         String texto = campo.getText().toString().trim();
         if (texto.isEmpty()) {
             pegarDelPortapapeles(false);
             texto = campo.getText().toString().trim();
         }
-        if (!texto.contains("http") && !texto.contains("youtu")) {
-            Toast.makeText(this, "Primero pega un enlace de YouTube", Toast.LENGTH_SHORT).show();
+        if (!texto.contains("http") && !texto.contains(".")) {
+            Toast.makeText(this, "Primero pega un enlace", Toast.LENGTH_SHORT).show();
             return;
         }
-        Servicio.encolar(this, texto, modo);
+        String d = "", h = "";
+        if (fragmento.isChecked()) {
+            d = desde.getText().toString().trim();
+            h = hasta.getText().toString().trim();
+            if (d.isEmpty() && h.isEmpty()) {
+                Toast.makeText(this, "Escribe desde y hasta qué minuto (ej. 1:30)", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
+        String t = tipo.elegido() == 1 ? "video" : "audio";
+        Servicio.encolar(this, texto, t, CALIDADES[calidad.elegido()], d, h, null);
         prefs.edit().putString("ultimo", texto).apply();
         campo.setText("");
+        desde.setText("");
+        hasta.setText("");
+        fragmento.setChecked(false);
         ocultarTeclado();
-        Toast.makeText(this, modo.equals("mp4") ? "🎬 Descargando MP4…" : "🎵 Descargando MP3…",
+        Toast.makeText(this, t.equals("video") ? "🎬 Descargando video…" : "🎵 Descargando audio…",
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -266,10 +318,10 @@ public class MainActivity extends Activity implements Servicio.Oyente {
     @Override
     public void onWindowFocusChanged(boolean foco) {
         super.onWindowFocusChanged(foco);
-        // Si copiaste un enlace de YouTube, aparece solo en el campo
+        // Si copiaste un enlace, aparece solo en el campo
         if (foco && campo.getText().length() == 0) {
             String clip = leerPortapapeles();
-            if (clip != null && clip.contains("youtu") && !clip.equals(prefs.getString("ultimo", ""))) {
+            if (clip != null && clip.contains("http") && !clip.equals(prefs.getString("ultimo", ""))) {
                 campo.setText(clip);
                 campo.setSelection(campo.getText().length());
             }
@@ -278,10 +330,9 @@ public class MainActivity extends Activity implements Servicio.Oyente {
 
     private void abrir(Historial.Item it) {
         try {
-            Intent ver = new Intent(Intent.ACTION_VIEW)
+            startActivity(new Intent(Intent.ACTION_VIEW)
                     .setDataAndType(Uri.parse(it.uri), Guardar.tipo(it.ext))
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(ver);
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } catch (Exception e) {
             Toast.makeText(this, "No se pudo abrir (¿lo borraste?)", Toast.LENGTH_SHORT).show();
         }
@@ -290,7 +341,7 @@ public class MainActivity extends Activity implements Servicio.Oyente {
     private void cargarVersionMotor() {
         new Thread(() -> {
             String v = Motor.version(getApplicationContext());
-            runOnUiThread(() -> motorTexto.setText("Motor yt-dlp " + v + "  ·  toca para buscar actualización"));
+            runOnUiThread(() -> motorTexto.setText("Motor " + v + "  ·  buscar actualización"));
         }).start();
     }
 
@@ -320,8 +371,8 @@ public class MainActivity extends Activity implements Servicio.Oyente {
     protected void onResume() {
         super.onResume();
         Servicio.oyente = this;
-        refrescarEstado();
-        refrescarLista();
+        refrescarEnCurso();
+        refrescarRecientes();
     }
 
     @Override
@@ -334,53 +385,5 @@ public class MainActivity extends Activity implements Servicio.Oyente {
         InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         if (imm != null) imm.hideSoftInputFromWindow(campo.getWindowToken(), 0);
         campo.clearFocus();
-    }
-
-    // ------------------------------------------------------------ ayudas de diseño
-
-    private int dp(float v) {
-        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
-    }
-
-    private GradientDrawable redondo(int color, int radioDp) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
-        g.setCornerRadius(dp(radioDp));
-        return g;
-    }
-
-    private LinearLayout tarjeta() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setPadding(dp(16), dp(16), dp(16), dp(16));
-        l.setBackground(redondo(TARJETA, 18));
-        return l;
-    }
-
-    private TextView texto(String s, int sp, int color, boolean negrita) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        t.setTextColor(color);
-        if (negrita) t.setTypeface(Typeface.DEFAULT_BOLD);
-        return t;
-    }
-
-    private Button boton(String s, int color, int sp) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setAllCaps(false);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setBackground(redondo(color, 18));
-        b.setStateListAnimator(null);
-        return b;
-    }
-
-    private LinearLayout.LayoutParams pesoUno(int alto, int izq, int der) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, alto, 1);
-        lp.setMargins(izq, 0, der, 0);
-        return lp;
     }
 }

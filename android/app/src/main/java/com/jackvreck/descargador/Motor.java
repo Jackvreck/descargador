@@ -20,20 +20,43 @@ final class Motor {
 
     private Motor() {}
 
+    /** Módulo Python "descargar" (analizar, descargar, terminar). */
     static synchronized PyObject modulo(Context c) throws Exception {
         Context app = c.getApplicationContext();
         if (!Python.isStarted()) Python.start(new AndroidPlatform(app));
-        PyObject mod = Python.getInstance().getModule("descargar");
         if (!listo) {
             File zip = copiarMotorIncluido(app);
-            mod.callAttr("iniciar",
+            Python.getInstance().getModule("motor").callAttr("iniciar",
                     app.getFilesDir().getAbsolutePath(),
                     app.getCacheDir().getAbsolutePath(),
                     app.getApplicationInfo().nativeLibraryDir,
                     zip.getAbsolutePath());
             listo = true;
         }
-        return mod;
+        return Python.getInstance().getModule("descargar");
+    }
+
+    private static PyObject moduloMotor(Context c) throws Exception {
+        modulo(c);
+        return Python.getInstance().getModule("motor");
+    }
+
+    private static boolean calentando = false;
+
+    /** Arranca Python y carga yt-dlp en segundo plano para que la primera descarga no espere. */
+    static void precalentar(Context c) {
+        synchronized (Motor.class) {
+            if (calentando) return;
+            calentando = true;
+        }
+        final Context app = c.getApplicationContext();
+        new Thread(() -> {
+            try {
+                modulo(app).callAttr("precalentar");
+            } catch (Throwable ignorado) {
+            }
+            revisarActualizacion(app);
+        }, "precalentar").start();
     }
 
     /** Busca una versión nueva de yt-dlp una vez por arranque (y como mucho 1 vez al día). */
@@ -43,7 +66,7 @@ final class Motor {
             revisado = true;
         }
         try {
-            modulo(c).callAttr("actualizar_motor");
+            moduloMotor(c).callAttr("actualizar_motor");
         } catch (Throwable ignorado) {
             // Sin internet o GitHub no responde: se sigue con la versión actual
         }
@@ -51,7 +74,7 @@ final class Motor {
 
     static String actualizarAhora(Context c) {
         try {
-            return modulo(c).callAttr("actualizar_motor", true).toString();
+            return moduloMotor(c).callAttr("actualizar_motor", true).toString();
         } catch (Throwable t) {
             return "No se pudo revisar (¿hay internet?)";
         }
@@ -59,7 +82,7 @@ final class Motor {
 
     static String version(Context c) {
         try {
-            return modulo(c).callAttr("version_motor").toString();
+            return moduloMotor(c).callAttr("version_motor").toString();
         } catch (Throwable t) {
             return "?";
         }

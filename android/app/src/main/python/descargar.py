@@ -1,274 +1,60 @@
 """
-Motor de descarga de la app (se ejecuta con Chaquopy dentro de Android).
+Motor de descarga de OpusFile (se ejecuta con Chaquopy dentro de Android).
 
 Java llama a:
-    iniciar(files_dir, cache_dir, native_dir, zip_incluido)
-    actualizar_motor()                      -> str (mensaje)
-    descargar(texto_o_url, modo, aviso)     -> dict {ruta, nombre, ext}
-donde `aviso` es un objeto Java con el método progreso(int pct, String texto).
+    precalentar()                                   -> versión de yt-dlp
+    analizar(texto)                                 -> dict con título, duración y tamaños
+    descargar(texto, tipo, calidad, desde, hasta, aviso)
+        -> dict {ruta, nombre, ext}   o   {lista: [urls], titulos: [...]} si es una lista
+    terminar(ruta)                                  -> borra los temporales de esa descarga
+`aviso` es un objeto Java con el método progreso(int pct, String texto).
 """
 import os
 import re
 import shutil
-import ssl
-import sys
-import tempfile
+import subprocess
+import threading
 import time
-import urllib.error
-import urllib.request
-import zipfile
+import uuid
+from urllib.parse import parse_qs, urlparse
 
-_ESTADO = {}
-_URL_YTDLP = "https://github.com/yt-dlp/yt-dlp/releases/download/{}/yt-dlp"
-_URL_ULTIMA = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
-_URL_API = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+import motor
+
+CALIDAD_AUDIO = {"alta": 192, "media": 128, "baja": 64}      # kbps del MP3
+CALIDAD_VIDEO = {"alta": 1080, "media": 720, "baja": 480}    # altura máxima del video
+_ORDEN = ("alta", "media", "baja")
+
+_CACHE = {}               # url -> (hora, info) para no analizar dos veces
+_CACHE_LOCK = threading.Lock()
+_CACHE_VIDA = 30 * 60
+PERMITIR_ARCHIVOS = False  # solo para pruebas en la PC
 
 
 # ---------------------------------------------------------------- utilidades
-def _version_tupla(v):
-    return tuple(int(x) for x in re.findall(r"\d+", v or "0"))
+def _nativo(nombre):
+    return os.path.join(motor._ESTADO["native"], nombre)
 
 
-def _version_en_zip(ruta_zip):
-    with zipfile.ZipFile(ruta_zip) as z:
-        texto = z.read("yt_dlp/version.py").decode("utf-8", "replace")
-    m = re.search(r"__version__\s*=\s*['\"]([^'\"]+)", texto)
-    return m.group(1) if m else "0"
-
-
-def _abrir(url, timeout):
-    pedido = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Android) Descargador"})
-    return urllib.request.urlopen(pedido, timeout=timeout, context=_contexto_ssl())
-
-
-def _contexto_ssl():
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
-
-
-def _carpeta_motor():
-    return os.path.join(_ESTADO["files"], "ytdlp")
-
-
-def _leer_actual():
-    try:
-        with open(os.path.join(_carpeta_motor(), "actual.txt")) as f:
-            return f.read().strip()
-    except OSError:
-        return ""
-
-
-def _instalar_zip(ruta_zip):
-    """Extrae un yt-dlp (zipapp) a ytdlp/<versión>/ y lo marca como actual."""
-    version = _version_en_zip(ruta_zip)
-    base = _carpeta_motor()
-    destino = os.path.join(base, version)
-    if not os.path.isfile(os.path.join(destino, "yt_dlp", "__init__.py")):
-        temporal = destino + ".tmp"
-        shutil.rmtree(temporal, ignore_errors=True)
-        with zipfile.ZipFile(ruta_zip) as z:
-            miembros = [n for n in z.namelist()
-                        if n.startswith(("yt_dlp/", "yt_dlp_ejs/"))]
-            z.extractall(temporal, miembros)
-        shutil.rmtree(destino, ignore_errors=True)
-        os.rename(temporal, destino)
-    with open(os.path.join(base, "actual.txt"), "w") as f:
-        f.write(version)
-    return version
-
-
-def _limpiar_versiones_viejas(conservar):
-    base = _carpeta_motor()
-    for nombre in os.listdir(base):
-        ruta = os.path.join(base, nombre)
-        if os.path.isdir(ruta) and nombre not in conservar:
-            shutil.rmtree(ruta, ignore_errors=True)
-
-
-# ---------------------------------------------------------------- arranque
-def iniciar(files_dir, cache_dir, native_dir, zip_incluido):
-    """Prepara rutas y deja yt-dlp listo para importarse."""
-    _ESTADO.update(files=files_dir, cache=cache_dir, native=native_dir)
-    os.makedirs(_carpeta_motor(), exist_ok=True)
-
-    # Carpetas temporales y de caché dentro de la app
-    tmp = os.path.join(cache_dir, "tmp")
-    os.makedirs(tmp, exist_ok=True)
-    os.environ["TMPDIR"] = tmp
-    tempfile.tempdir = tmp
-    os.environ.setdefault("HOME", files_dir)
-
-    # Usar el yt-dlp incluido en la app si no hay uno más nuevo instalado
-    actual = _leer_actual()
-    carpeta_actual = os.path.join(_carpeta_motor(), actual)
-    incluido = _version_en_zip(zip_incluido)
-    if (not actual or not os.path.isdir(carpeta_actual)
-            or _version_tupla(incluido) > _version_tupla(actual)):
-        actual = _instalar_zip(zip_incluido)
-
-    ruta = os.path.join(_carpeta_motor(), actual)
-    if "yt_dlp" not in sys.modules and ruta not in sys.path:
-        sys.path.insert(0, ruta)
-        _ESTADO["en_uso"] = actual
-    return actual
-
-
-class _SinRedireccion(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-def _ultima_version():
-    """Número de la última versión de yt-dlp publicada en GitHub."""
-    cabeceras = {"User-Agent": "Mozilla/5.0 (Android) Descargador"}
-    # 1) El enlace "latest/download" redirige a ".../download/<versión>/yt-dlp"
-    try:
-        abridor = urllib.request.build_opener(
-            _SinRedireccion, urllib.request.HTTPSHandler(context=_contexto_ssl()))
-        pedido = urllib.request.Request(_URL_ULTIMA, headers=cabeceras, method="HEAD")
-        try:
-            abridor.open(pedido, timeout=20)
-        except urllib.error.HTTPError as e:
-            destino = e.headers.get("Location", "")
-            m = re.search(r"/download/([0-9][0-9.]+)/", destino)
-            if m:
-                return m.group(1)
-    except Exception:
-        pass
-    # 2) Si falla, la API de GitHub
-    import json
-    with _abrir(_URL_API, 20) as r:
-        etiqueta = json.load(r).get("tag_name", "")
-    if not re.fullmatch(r"[0-9][0-9.]+", etiqueta):
-        raise RuntimeError("No se pudo saber la última versión")
-    return etiqueta
-
-
-def version_motor():
-    try:
-        import yt_dlp.version
-        return yt_dlp.version.__version__
-    except Exception:
-        return _leer_actual() or "?"
-
-
-def actualizar_motor(forzar=False):
-    """Busca una versión nueva de yt-dlp (como mucho una vez al día)."""
-    marca = os.path.join(_carpeta_motor(), "ultima_revision.txt")
-    ahora = time.time()
-    if not forzar:
-        try:
-            if ahora - os.path.getmtime(marca) < 24 * 3600:
-                return "revisado hoy"
-        except OSError:
-            pass
-
-    ultima = _ultima_version()
-    with open(marca, "w") as f:
-        f.write(ultima)
-
-    actual = _leer_actual()
-    if _version_tupla(ultima) <= _version_tupla(actual):
-        return f"ya tienes la última ({actual})"
-
-    temporal = os.path.join(_ESTADO["cache"], "yt-dlp-nuevo.zip")
-    with _abrir(_URL_YTDLP.format(ultima), 120) as r, open(temporal, "wb") as f:
-        shutil.copyfileobj(r, f)
-    try:
-        nueva = _instalar_zip(temporal)
-    finally:
-        os.remove(temporal)
-
-    # Si yt-dlp aún no se cargó, usar la versión nueva desde ya
-    if "yt_dlp" not in sys.modules:
-        vieja = os.path.join(_carpeta_motor(), _ESTADO.get("en_uso", ""))
-        if vieja in sys.path:
-            sys.path.remove(vieja)
-        sys.path.insert(0, os.path.join(_carpeta_motor(), nueva))
-        _ESTADO["en_uso"] = nueva
-    # No borrar la versión que ya está cargada en memoria
-    _limpiar_versiones_viejas({nueva, _ESTADO.get("en_uso", "")})
-    return f"actualizado a {nueva}"
-
-
-# ---------------------------------------------------------------- nombres
-def extraer_url(texto):
-    """Saca el enlace de un texto compartido (YouTube a veces añade texto)."""
-    texto = (texto or "").strip()
-    enlaces = re.findall(r"https?://\S+", texto)
-    for e in enlaces:
-        if "youtu" in e:
-            return e
-    if enlaces:
-        return enlaces[0]
-    if re.match(r"^(www\.|m\.|music\.)?youtu", texto):
-        return "https://" + texto
-    return texto
-
-
-def es_youtube_music(url):
-    from urllib.parse import urlparse
-    if "://" not in url:
-        url = "https://" + url
-    return (urlparse(url).hostname or "").lower() == "music.youtube.com"
-
-
-def _limpiar_artista(nombre):
-    for basura in (" - Topic", "VEVO", "Vevo", " Official", " Oficial"):
-        nombre = nombre.replace(basura, "")
-    return nombre.strip()
-
-
-def _solo_letras(texto):
-    return "".join(c for c in texto.casefold() if c.isalnum())
-
-
-def nombre_del_archivo(info, con_artista):
-    """YouTube normal: el título. YouTube Music: 'Artista - Canción'."""
-    import yt_dlp
-    if not con_artista:
-        nombre = (info.get("title") or "Descarga").strip()
-    else:
-        titulo = (info.get("track") or info.get("title") or "Canción").strip()
-        artistas = (info.get("artists") or info.get("creators")
-                    or [info.get("artist") or info.get("creator") or ""])
-        artistas = [a.strip() for a in artistas if a and a.strip()]
-        if artistas:
-            artista = ", ".join(artistas)
-        else:
-            artista = _limpiar_artista(info.get("uploader") or info.get("channel") or "")
-        principal = artistas[0] if artistas else artista
-        if artista and not (_solo_letras(principal)
-                            and _solo_letras(principal) in _solo_letras(titulo)):
-            nombre = f"{artista} - {titulo}"
-        else:
-            nombre = titulo
-    nombre = yt_dlp.utils.sanitize_filename(nombre) or "Descarga"
-    return nombre[:150]
-
-
-# ---------------------------------------------------------------- errores
-def mensaje_de_error(error):
-    t = str(error).lower()
-    if "unsupported url" in t or "is not a valid url" in t or "no se encontró un enlace" in t:
-        return "Ese enlace no es válido. Copia el enlace de un video de YouTube."
-    if "private" in t:
-        return "Ese video es privado."
-    if "sign in" in t or "age" in t and "restrict" in t or "confirm your age" in t:
-        return "YouTube pide iniciar sesión para ese video (restricción de edad)."
-    if "unavailable" in t or "not available" in t:
-        return "Ese video no está disponible."
-    if ("network" in t or "connection" in t or "timed out" in t
-            or "getaddrinfo" in t or "unreachable" in t):
-        return "No hay conexión a internet o es muy lenta."
-    if "ffmpeg" in t or "ffprobe" in t:
-        return "Falló la conversión del archivo."
-    if "no space" in t:
-        return "No queda espacio en el celular."
-    return "No se pudo descargar. Prueba otra vez o con otro enlace."
+def _base(logger):
+    return {
+        "noplaylist": True,
+        "extract_flat": "in_playlist",
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "logger": logger,
+        "ffmpeg_location": _nativo("libffmpeg.so"),
+        "js_runtimes": {"quickjs": {"path": _nativo("libqjs.so")}},
+        "cachedir": os.path.join(motor._ESTADO["files"], "cache-ytdlp"),
+        "socket_timeout": 20,
+        "retries": 5,
+        "fragment_retries": 5,
+        "extractor_retries": 2,
+        "http_chunk_size": 10 * 1024 * 1024,
+        "concurrent_fragment_downloads": 4,
+        "overwrites": True,
+        "enable_file_urls": PERMITIR_ARCHIVOS,
+    }
 
 
 class _Silencio:
@@ -283,114 +69,435 @@ class _Silencio:
         self.ultimo_error = msg
 
 
-# ---------------------------------------------------------------- descarga
-_FORMATO_MP4 = (
-    "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/"
-    "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/"
-    "b[ext=mp4][height<=1080]/"
-    "bv*[height<=1080]+ba/b"
-)
-
-_PASOS = {
-    "ExtractAudio": "Convirtiendo a MP3…",
-    "Merger": "Uniendo video y audio…",
-    "Metadata": "Guardando datos…",
-    "FFmpegMetadata": "Guardando datos…",
-}
-
-
-def _opciones(modo, aviso, logger):
-    nat = _ESTADO["native"]
-
-    def al_descargar(d):
-        if d.get("status") == "downloading":
-            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            hecho = d.get("downloaded_bytes") or 0
-            pct = int(hecho * 100 / total) if total else -1
-            parte = ""
-            if modo == "mp4":
-                es_video = (d.get("info_dict") or {}).get("vcodec") not in (None, "none")
-                parte = " video" if es_video else " audio"
-            aviso.progreso(pct, f"Descargando{parte}…")
-        elif d.get("status") == "finished":
-            aviso.progreso(100, "Descarga terminada")
-
-    def al_procesar(d):
-        if d.get("status") == "started":
-            texto = _PASOS.get(d.get("postprocessor"), "Procesando…")
-            aviso.progreso(-1, texto)
-
-    opciones = {
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-        "logger": logger,
-        "progress_hooks": [al_descargar],
-        "postprocessor_hooks": [al_procesar],
-        "ffmpeg_location": os.path.join(nat, "libffmpeg.so"),
-        "js_runtimes": {"quickjs": {"path": os.path.join(nat, "libqjs.so")}},
-        "cachedir": os.path.join(_ESTADO["files"], "cache-ytdlp"),
-        "socket_timeout": 30,
-        "retries": 5,
-        "fragment_retries": 5,
-        "overwrites": True,
-    }
-    if modo == "mp3":
-        opciones["format"] = "bestaudio/best"
-        opciones["postprocessors"] = [
-            {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"},
-            {"key": "FFmpegMetadata", "add_metadata": True},
-        ]
-    else:
-        opciones["format"] = _FORMATO_MP4
-        opciones["merge_output_format"] = "mp4"
-        opciones["postprocessors"] = [
-            {"key": "FFmpegMetadata", "add_metadata": True},
-        ]
-    return opciones
-
-
-def descargar(texto, modo, aviso):
-    """Descarga y devuelve {'ruta': archivo temporal, 'nombre': ..., 'ext': ...}."""
+def precalentar():
+    """Carga yt-dlp en memoria (y deja los .pyc guardados) para que la descarga empiece al toque."""
     import yt_dlp
+    import yt_dlp.downloader.http  # noqa: F401
+    import yt_dlp.extractor.youtube  # noqa: F401
+    import yt_dlp.postprocessor.ffmpeg  # noqa: F401
+    return yt_dlp.version.__version__
 
-    modo = "mp4" if str(modo).lower() == "mp4" else "mp3"
-    url = extraer_url(texto)
-    if not url.startswith("http"):
-        raise ValueError(mensaje_de_error("no se encontró un enlace"))
 
-    salida = os.path.join(_ESTADO["cache"], "descargas")
-    shutil.rmtree(salida, ignore_errors=True)
-    os.makedirs(salida, exist_ok=True)
+def _segundos(texto):
+    """'1:30' -> 90, '1:02:03' -> 3723, '45' -> 45, '' -> None."""
+    texto = str(texto or "").strip().replace(".", ":").replace(",", ":")
+    if not texto:
+        return None
+    partes = texto.split(":")
+    if not all(p.strip().isdigit() for p in partes) or len(partes) > 3:
+        raise ValueError("Escribe el tiempo como 1:30 (minutos:segundos)")
+    total = 0
+    for p in partes:
+        total = total * 60 + int(p)
+    return total
 
-    logger = _Silencio()
-    opciones = _opciones(modo, aviso, logger)
+
+def _reloj(seg):
+    seg = int(seg or 0)
+    h, r = divmod(seg, 3600)
+    m, s = divmod(r, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+# ---------------------------------------------------------------- enlaces
+def extraer_url(texto):
+    """Saca el enlace de un texto compartido (las apps suelen añadir texto)."""
+    texto = (texto or "").strip()
+    enlaces = re.findall(r"https?://\S+", texto)
+    if enlaces:
+        return enlaces[0].rstrip(").,!?»\"'")
+    if PERMITIR_ARCHIVOS and texto.startswith("file://"):
+        return texto
+    if re.match(r"^(www\.|m\.|music\.|vm\.|vt\.)?[\w-]+\.[a-z]{2,}/", texto):
+        return "https://" + texto
+    return texto
+
+
+def es_youtube_music(url):
+    if "://" not in url:
+        url = "https://" + url
+    return (urlparse(url).hostname or "").lower() == "music.youtube.com"
+
+
+def _es_youtube(url):
+    host = (urlparse(url).hostname or "").lower()
+    return host.endswith("youtube.com") or host.endswith("youtu.be")
+
+
+def _url_de_lista(url):
+    """Si un video viene de una lista de YouTube, devuelve el enlace de la lista completa."""
+    if not _es_youtube(url):
+        return ""
+    q = parse_qs(urlparse(url).query)
+    lista = (q.get("list") or [""])[0]
+    if not lista or not q.get("v") or lista.startswith(("RD", "UL", "LL", "WL")):
+        return ""  # sin lista, o es un "Mix"/radio infinito
+    host = "music.youtube.com" if es_youtube_music(url) else "www.youtube.com"
+    return f"https://{host}/playlist?list={lista}"
+
+
+# ---------------------------------------------------------------- nombres
+def _limpiar_artista(nombre):
+    for basura in (" - Topic", "VEVO", "Vevo", " Official", " Oficial"):
+        nombre = nombre.replace(basura, "")
+    return nombre.strip()
+
+
+def _solo_letras(texto):
+    return "".join(c for c in texto.casefold() if c.isalnum())
+
+
+def _titulo_limpio(info):
+    """Títulos de TikTok/Instagram/Facebook suelen ser descripciones largas con #hashtags."""
+    t = (info.get("title") or "").strip()
+    if not _es_youtube(info.get("webpage_url") or ""):
+        t = re.sub(r"#[\w\u00C0-\u024F]+", "", t)
+        t = re.sub(r"\s+", " ", t).strip(" -|·.")
+        if len(t) > 80:
+            t = t[:80].rsplit(" ", 1)[0] + "…"
+    if not t or re.match(r"^(video|post|reel) (by|de) ", t, re.I):
+        autor = info.get("uploader") or info.get("channel") or info.get("extractor_key") or "Video"
+        t = f"{autor} - {info.get('id', '')}".strip(" -")
+    return t
+
+
+def _artista(info):
+    artistas = (info.get("artists") or info.get("creators")
+                or [info.get("artist") or info.get("creator") or ""])
+    artistas = [a.strip() for a in artistas if a and a.strip()]
+    if artistas:
+        return ", ".join(artistas), artistas[0]
+    a = _limpiar_artista(info.get("uploader") or info.get("channel") or "")
+    return a, a
+
+
+def nombre_y_etiquetas(info, url):
+    """YouTube Music: 'Artista - Canción'. Lo demás: el título del video."""
+    import yt_dlp
+    artista, principal = _artista(info)
+    if es_youtube_music(url):
+        titulo = (info.get("track") or info.get("title") or "Canción").strip()
+        if artista and not (_solo_letras(principal) and _solo_letras(principal) in _solo_letras(titulo)):
+            nombre = f"{artista} - {titulo}"
+        else:
+            nombre = titulo
+    else:
+        titulo = _titulo_limpio(info)
+        nombre = titulo
+    nombre = yt_dlp.utils.sanitize_filename(nombre)[:150].strip() or "Descarga"
+    return nombre, {"title": titulo, "artist": artista}
+
+
+# ---------------------------------------------------------------- errores
+def mensaje_de_error(error):
+    t = str(error).lower()
+    if "escribe el tiempo" in t or "fragmento" in t:
+        return str(error)
+    if "unsupported url" in t or "is not a valid url" in t or "no se encontró un enlace" in t:
+        return "Ese enlace no es compatible. Copia el enlace de la publicación o video."
+    if "instagram" in t and ("login" in t or "sign in" in t or "rate-limit" in t or "cookies" in t):
+        return "Instagram pide iniciar sesión para esa publicación."
+    if "there is no video" in t or "no video formats" in t:
+        return "Esa publicación no tiene video ni audio para descargar."
+    if "private" in t:
+        return "Ese contenido es privado."
+    if "confirm your age" in t or ("age" in t and "restrict" in t):
+        return "Ese video tiene restricción de edad y pide iniciar sesión."
+    if "sign in" in t or "login" in t or "log in" in t:
+        return "Ese sitio pide iniciar sesión para ese contenido."
+    if "unavailable" in t or "not available" in t or "removed" in t:
+        return "Ese contenido no está disponible."
+    if ("network" in t or "connection" in t or "timed out" in t
+            or "getaddrinfo" in t or "unreachable" in t):
+        return "No hay conexión a internet o es muy lenta."
+    if "no space" in t:
+        return "No queda espacio en el celular."
+    if "ffmpeg" in t:
+        return "Falló la conversión del archivo."
+    return "No se pudo descargar. Prueba otra vez o con otro enlace."
+
+
+# ---------------------------------------------------------------- caché de análisis
+def _cache_poner(url, info):
+    with _CACHE_LOCK:
+        ahora = time.time()
+        for k in [k for k, (t, _) in _CACHE.items() if ahora - t > _CACHE_VIDA]:
+            del _CACHE[k]
+        _CACHE[url] = (ahora, info)
+
+
+def _cache_sacar(url):
+    with _CACHE_LOCK:
+        par = _CACHE.get(url)
+    if par and time.time() - par[0] < _CACHE_VIDA:
+        return par[1]
+    return None
+
+
+# ---------------------------------------------------------------- formatos y tamaños
+def _formato_video(altura):
+    h = f"[height<=?{altura}]"
+    return (f"bv*[vcodec^=avc1]{h}+ba[ext=m4a]/"
+            f"bv*[ext=mp4]{h}+ba[ext=m4a]/"
+            f"b[ext=mp4]{h}/"
+            f"bv*{h}+ba/b{h}/b")
+
+
+_FORMATO_AUDIO = "ba[ext=m4a]/ba/b"
+
+
+def _tamano(ydl, info, spec):
     try:
-        aviso.progreso(-1, "Buscando…")
-        with yt_dlp.YoutubeDL(opciones) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if info.get("_type") == "playlist" and info.get("entries"):
-                info = next(e for e in info["entries"] if e)
-        nombre = nombre_del_archivo(info, es_youtube_music(url))
+        elegidos = ydl._select_formats(info.get("formats") or [], ydl.build_format_selector(spec))
+    except Exception:
+        return 0
+    if not elegidos:
+        return 0
+    dur = info.get("duration") or 0
+    total = 0
+    for f in elegidos[0].get("requested_formats") or [elegidos[0]]:
+        s = f.get("filesize") or f.get("filesize_approx")
+        if not s and f.get("tbr") and dur:
+            s = f["tbr"] * 125 * dur
+        total += s or 0
+    return int(total)
 
-        opciones["outtmpl"] = os.path.join(salida, nombre.replace("%", "%%") + ".%(ext)s")
-        opciones["paths"] = {"temp": salida}
-        aviso.progreso(0, "Descargando…")
-        with yt_dlp.YoutubeDL(opciones) as ydl:
-            ydl.process_ie_result(info, download=True)
+
+def _es_lista(info):
+    return info.get("_type") in ("playlist", "multi_video")
+
+
+def _entradas(info, url_original):
+    urls, titulos = [], []
+    musica = es_youtube_music(url_original)
+    for e in info.get("entries") or []:
+        if not e:
+            continue
+        u = e.get("url") or e.get("webpage_url") or ""
+        if u and not u.startswith("http") and e.get("ie_key", "").startswith("Youtube"):
+            u = "https://www.youtube.com/watch?v=" + u
+        if musica and "youtube.com/watch" in u:
+            u = u.replace("://www.youtube.com/", "://music.youtube.com/")
+        if u:
+            urls.append(u)
+            titulos.append(e.get("title") or "")
+    return urls, titulos
+
+
+def analizar(texto):
+    """Información para el menú de compartir: título, duración y peso de cada calidad."""
+    import yt_dlp
+    url = extraer_url(texto)
+    if "://" not in url:
+        raise RuntimeError(mensaje_de_error("no se encontró un enlace"))
+    logger = _Silencio()
+    try:
+        with yt_dlp.YoutubeDL(_base(logger)) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if _es_lista(info):
+                urls, titulos = _entradas(info, url)
+                return {"tipo": "lista", "url": url, "titulo": info.get("title") or "Lista",
+                        "cantidad": len(urls), "urls": urls, "titulos": titulos}
+            _cache_poner(url, info)
+            dur = int(info.get("duration") or 0)
+            tam_audio = [int(dur * CALIDAD_AUDIO[c] * 125) for c in _ORDEN]
+            tam_video = [_tamano(ydl, info, _formato_video(CALIDAD_VIDEO[c])) for c in _ORDEN]
     except Exception as e:
         raise RuntimeError(mensaje_de_error(f"{e} {logger.ultimo_error}")) from None
 
-    # Buscar el archivo final
-    candidatos = [os.path.join(salida, f) for f in os.listdir(salida)
-                  if f.lower().endswith("." + modo)]
-    if not candidatos:
-        candidatos = [os.path.join(salida, f) for f in os.listdir(salida)
-                      if not f.endswith((".part", ".ytdl", ".tmp"))]
-    if not candidatos:
-        raise RuntimeError("No se pudo descargar. Prueba otra vez o con otro enlace.")
-    ruta = max(candidatos, key=os.path.getsize)
-    ext = ruta.rsplit(".", 1)[-1].lower()
-    return {"ruta": ruta, "nombre": os.path.basename(ruta), "ext": ext,
-            "titulo": info.get("title") or nombre}
+    nombre, _ = nombre_y_etiquetas(info, url)
+    sitio = (info.get("extractor_key") or "").replace("Youtube", "YouTube").replace("Tab", "")
+    return {"tipo": "video", "url": url, "titulo": nombre, "sitio": sitio,
+            "duracion": dur, "duracion_texto": _reloj(dur) if dur else "",
+            "tam_audio": tam_audio, "tam_video": tam_video,
+            "lista_url": _url_de_lista(url)}
+
+
+# ---------------------------------------------------------------- ffmpeg
+def _ejecutar_ffmpeg(args, duracion, aviso, texto):
+    cmd = [_nativo("libffmpeg.so"), "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
+           *args[:-1], "-progress", "pipe:1", "-nostats", args[-1]]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    ultimo = -1
+    for linea in proc.stdout:
+        if linea.startswith("out_time_us=") and duracion:
+            try:
+                pct = min(99, int(int(linea.split("=", 1)[1]) / 1e6 * 100 / duracion))
+            except ValueError:
+                continue
+            if pct != ultimo:
+                ultimo = pct
+                aviso.progreso(pct, texto)
+    error = proc.stderr.read()
+    if proc.wait() != 0:
+        raise RuntimeError(f"ffmpeg: {error.strip()[-300:]}")
+
+
+def _metadatos(etiquetas):
+    args = []
+    for k, v in etiquetas.items():
+        if v:
+            args += ["-metadata", f"{k}={v}"]
+    return args
+
+
+def _a_mp3(origen, destino, kbps, ini, fin, etiquetas, duracion, aviso):
+    args = []
+    if ini:
+        args += ["-ss", str(ini)]
+    if fin:
+        args += ["-to", str(fin)]
+    args += ["-i", origen, "-vn", "-map", "0:a:0", "-map_metadata", "-1",
+             "-c:a", "libmp3lame", "-b:a", f"{kbps}k", "-compression_level", "7",
+             "-id3v2_version", "3", *_metadatos(etiquetas), destino]
+    largo = (fin or duracion or 0) - (ini or 0)
+    _ejecutar_ffmpeg(args, largo, aviso, "Convirtiendo a audio…")
+
+
+def _a_mp4(origen, destino, ini, fin, etiquetas, duracion, aviso):
+    args = []
+    if ini:
+        args += ["-ss", str(ini)]
+    if fin:
+        args += ["-to", str(fin)]
+    args += ["-i", origen, "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy",
+             "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
+             "-map_metadata", "-1", *_metadatos(etiquetas), "-f", "mp4", destino]
+    largo = (fin or duracion or 0) - (ini or 0)
+    _ejecutar_ffmpeg(args, largo, aviso, "Recortando…" if (ini or fin) else "Preparando video…")
+
+
+def _etiquetar_mp4(ruta, etiquetas):
+    try:
+        from mutagen.mp4 import MP4
+        m = MP4(ruta)
+        if etiquetas.get("title"):
+            m["\xa9nam"] = [etiquetas["title"]]
+        if etiquetas.get("artist"):
+            m["\xa9ART"] = [etiquetas["artist"]]
+        m.save()
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- descarga
+def _carpeta_trabajos():
+    return os.path.join(motor._ESTADO["cache"], "trabajos")
+
+
+def _limpiar_trabajos_viejos():
+    base = _carpeta_trabajos()
+    try:
+        for n in os.listdir(base):
+            ruta = os.path.join(base, n)
+            if time.time() - os.path.getmtime(ruta) > 3 * 3600:
+                shutil.rmtree(ruta, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def terminar(ruta):
+    """Borra la carpeta temporal de una descarga ya guardada."""
+    carpeta = os.path.dirname(str(ruta))
+    if os.path.dirname(carpeta) == _carpeta_trabajos():
+        shutil.rmtree(carpeta, ignore_errors=True)
+
+
+def descargar(texto, tipo, calidad, desde, hasta, aviso):
+    import yt_dlp
+
+    tipo = "video" if str(tipo).lower() == "video" else "audio"
+    calidad = str(calidad).lower() if str(calidad).lower() in _ORDEN else "alta"
+    url = extraer_url(texto)
+    if "://" not in url:
+        raise RuntimeError(mensaje_de_error("no se encontró un enlace"))
+    try:
+        ini, fin = _segundos(desde), _segundos(hasta)
+    except ValueError as e:
+        raise RuntimeError(str(e)) from None
+    if ini is not None and fin is not None and fin <= ini:
+        raise RuntimeError("El final del fragmento tiene que ser después del inicio.")
+
+    _limpiar_trabajos_viejos()
+    trabajo = os.path.join(_carpeta_trabajos(), uuid.uuid4().hex[:12])
+    os.makedirs(trabajo, exist_ok=True)
+
+    logger = _Silencio()
+    opciones = _base(logger)
+    try:
+        info = _cache_sacar(url)
+        if info is None:
+            aviso.progreso(-1, "Buscando…")
+            with yt_dlp.YoutubeDL(opciones) as ydl:
+                info = ydl.extract_info(url, download=False)
+            if _es_lista(info):
+                shutil.rmtree(trabajo, ignore_errors=True)
+                urls, titulos = _entradas(info, url)
+                return {"lista": urls, "titulos": titulos, "titulo": info.get("title") or "Lista"}
+
+        nombre, etiquetas = nombre_y_etiquetas(info, url)
+        dur = info.get("duration") or 0
+        if ini and dur and ini >= dur:
+            raise RuntimeError("El inicio del fragmento es mayor que la duración.")
+        if ini is not None or fin is not None:
+            nombre += f" ({_reloj(ini or 0)}-{_reloj(fin or dur)})".replace(":", ".")
+
+        def al_descargar(d):
+            if d.get("status") == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                hecho = d.get("downloaded_bytes") or 0
+                pct = int(hecho * 100 / total) if total else -1
+                parte = ""
+                if tipo == "video":
+                    fi = d.get("info_dict") or {}
+                    if fi.get("vcodec") == "none":
+                        parte = " audio"
+                    elif fi.get("acodec") == "none":
+                        parte = " video"
+                aviso.progreso(pct, f"Descargando{parte}…")
+
+        def al_procesar(d):
+            if d.get("status") == "started" and d.get("postprocessor") == "Merger":
+                aviso.progreso(-1, "Uniendo video y audio…")
+
+        opciones.update({
+            "outtmpl": os.path.join(trabajo, "descarga.%(ext)s"),
+            "paths": {"temp": trabajo},
+            "progress_hooks": [al_descargar],
+            "postprocessor_hooks": [al_procesar],
+        })
+        if tipo == "audio":
+            opciones["format"] = _FORMATO_AUDIO
+        else:
+            opciones["format"] = _formato_video(CALIDAD_VIDEO[calidad])
+            opciones["merge_output_format"] = "mp4"
+
+        aviso.progreso(0, "Descargando…")
+        with yt_dlp.YoutubeDL(opciones) as ydl:
+            ydl.process_ie_result(dict(info), download=True)
+
+        bajados = [os.path.join(trabajo, f) for f in os.listdir(trabajo)
+                   if f.startswith("descarga.") and not f.endswith((".part", ".ytdl", ".tmp", ".temp"))]
+        if not bajados:
+            raise RuntimeError("no se descargó ningún archivo")
+        origen = max(bajados, key=os.path.getsize)
+
+        if tipo == "audio":
+            destino = os.path.join(trabajo, nombre + ".mp3")
+            _a_mp3(origen, destino, CALIDAD_AUDIO[calidad], ini, fin, etiquetas, dur, aviso)
+            os.remove(origen)
+        else:
+            destino = os.path.join(trabajo, nombre + ".mp4")
+            if ini is not None or fin is not None or not origen.endswith(".mp4"):
+                _a_mp4(origen, destino, ini, fin, etiquetas, dur, aviso)
+                os.remove(origen)
+            else:
+                os.rename(origen, destino)
+                _etiquetar_mp4(destino, etiquetas)
+    except Exception as e:
+        shutil.rmtree(trabajo, ignore_errors=True)
+        raise RuntimeError(mensaje_de_error(f"{e} {logger.ultimo_error}")) from None
+
+    aviso.progreso(100, "Listo")
+    return {"ruta": destino, "nombre": os.path.basename(destino),
+            "ext": destino.rsplit(".", 1)[-1]}

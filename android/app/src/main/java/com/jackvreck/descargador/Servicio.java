@@ -19,53 +19,70 @@ import android.os.SystemClock;
 import com.chaquo.python.PyObject;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Descarga en segundo plano (una detrás de otra) y muestra el progreso en una notificación. */
+/** Descarga en segundo plano, hasta 3 a la vez, con el progreso en una notificación. */
 public class Servicio extends Service {
-    static final String EXTRA_TEXTO = "texto";
-    static final String EXTRA_MODO = "modo";
+    private static final int PARALELAS = 3;
     private static final String CANAL_PROGRESO = "progreso";
     private static final String CANAL_LISTO = "listo";
     private static final int ID_PROGRESO = 1;
     private static final AtomicInteger siguienteId = new AtomicInteger(100);
 
-    /** Estado que lee la pantalla principal. */
-    static final class Estado {
-        boolean activo;
-        String titulo = "";
-        String texto = "";
-        int pct = -1;
-        int enCola;
-    }
-
     interface Oyente {
         void cambio();
     }
 
-    static final Estado estado = new Estado();
+    /** Descargas pendientes o en curso (la pantalla principal las muestra). */
+    static final List<Trabajo> trabajos = new ArrayList<>();
     static volatile Oyente oyente;
     private static final Handler principal = new Handler(Looper.getMainLooper());
 
-    private final ExecutorService cola = Executors.newSingleThreadExecutor();
-    private final AtomicInteger pendientes = new AtomicInteger();
+    private ExecutorService pool;
     private volatile int ultimoStartId;
     private NotificationManager nm;
     private PowerManager.WakeLock bloqueo;
+    private long ultimaNotif = 0;
 
-    public static void encolar(Context c, String texto, String modo) {
+    // ------------------------------------------------------------ para encolar desde las pantallas
+
+    static void encolar(Context c, String url, String tipo, String calidad, String desde, String hasta, String titulo) {
         Intent i = new Intent(c, Servicio.class)
-                .putExtra(EXTRA_TEXTO, texto)
-                .putExtra(EXTRA_MODO, modo);
+                .putExtra("urls", new String[]{url})
+                .putExtra("titulos", new String[]{titulo == null ? "" : titulo})
+                .putExtra("tipo", tipo).putExtra("calidad", calidad)
+                .putExtra("desde", desde).putExtra("hasta", hasta);
+        arrancar(c, i);
+    }
+
+    static void encolarLista(Context c, String[] urls, String[] titulos, String tipo, String calidad) {
+        Intent i = new Intent(c, Servicio.class)
+                .putExtra("urls", urls).putExtra("titulos", titulos)
+                .putExtra("tipo", tipo).putExtra("calidad", calidad);
+        arrancar(c, i);
+    }
+
+    private static void arrancar(Context c, Intent i) {
         if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
         else c.startService(i);
     }
 
+    static List<Trabajo> copia() {
+        synchronized (trabajos) {
+            return new ArrayList<>(trabajos);
+        }
+    }
+
+    // ------------------------------------------------------------ servicio
+
     @Override
     public void onCreate() {
         super.onCreate();
+        pool = Executors.newFixedThreadPool(PARALELAS);
         nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel p = new NotificationChannel(CANAL_PROGRESO, "Descargando", NotificationManager.IMPORTANCE_LOW);
@@ -74,7 +91,7 @@ public class Servicio extends Service {
             nm.createNotificationChannel(new NotificationChannel(CANAL_LISTO, "Descargas terminadas", NotificationManager.IMPORTANCE_DEFAULT));
         }
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        bloqueo = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Descargador:descarga");
+        bloqueo = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OpusFile:descarga");
         bloqueo.setReferenceCounted(false);
     }
 
@@ -82,60 +99,85 @@ public class Servicio extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         ultimoStartId = startId;
         Notification n = notifProgreso("Preparando…", "", -1);
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(ID_PROGRESO, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(ID_PROGRESO, n);
-        }
-        if (intent == null || intent.getStringExtra(EXTRA_TEXTO) == null) {
+        if (Build.VERSION.SDK_INT >= 29) startForeground(ID_PROGRESO, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        else startForeground(ID_PROGRESO, n);
+
+        String[] urls = intent == null ? null : intent.getStringArrayExtra("urls");
+        if (urls == null || urls.length == 0) {
             terminarSiNoHayMas();
             return START_NOT_STICKY;
         }
-        final String texto = intent.getStringExtra(EXTRA_TEXTO);
-        final String modo = "mp4".equals(intent.getStringExtra(EXTRA_MODO)) ? "mp4" : "mp3";
-        pendientes.incrementAndGet();
-        bloqueo.acquire(60 * 60 * 1000L);
-        publicar(true, estado.activo ? estado.titulo : "En cola…", estado.activo ? estado.texto : "", estado.pct);
-        cola.execute(() -> trabajar(texto, modo));
+        String[] titulos = intent.getStringArrayExtra("titulos");
+        for (int k = 0; k < urls.length; k++) {
+            String t = titulos != null && k < titulos.length ? titulos[k] : "";
+            agregar(new Trabajo(urls[k], intent.getStringExtra("tipo"), intent.getStringExtra("calidad"),
+                    intent.getStringExtra("desde"), intent.getStringExtra("hasta"), t));
+        }
         return START_NOT_STICKY;
     }
 
-    private void trabajar(String texto, String modo) {
-        String etiqueta = modo.toUpperCase();
-        publicar(true, "Descargando " + etiqueta, "Preparando…", -1);
+    private void agregar(Trabajo t) {
+        synchronized (trabajos) {
+            trabajos.add(t);
+        }
+        bloqueo.acquire(3 * 60 * 60 * 1000L);
+        avisar(true);
+        pool.execute(() -> trabajar(t));
+    }
+
+    private void trabajar(Trabajo t) {
+        t.activo = true;
+        t.texto = "Preparando…";
+        avisar(true);
         try {
             PyObject mod = Motor.modulo(this);
-            Motor.revisarActualizacion(this);
-            PyObject r = mod.callAttr("descargar", texto, modo, new Aviso("Descargando " + etiqueta));
+            PyObject r = mod.callAttr("descargar", t.url, t.tipo, t.calidad, t.desde, t.hasta, new Aviso(t));
+
+            PyObject lista = r.callAttr("get", "lista");
+            if (lista != null) {
+                // Era una lista: se descarga cada elemento por separado
+                PyObject titulos = r.callAttr("get", "titulos");
+                List<PyObject> us = lista.asList();
+                List<PyObject> ts = titulos == null ? null : titulos.asList();
+                for (int k = 0; k < us.size(); k++) {
+                    String tit = ts != null && k < ts.size() ? ts.get(k).toString() : "";
+                    agregar(new Trabajo(us.get(k).toString(), t.tipo, t.calidad, "", "", tit));
+                }
+                return;
+            }
+
             String ruta = r.callAttr("get", "ruta").toString();
             String nombre = r.callAttr("get", "nombre").toString();
             String ext = r.callAttr("get", "ext").toString();
-
-            publicar(true, nombre, "Guardando en Descargas…", -1);
-            File archivo = new File(ruta);
-            Uri uri = Guardar.enDescargas(this, archivo, nombre, ext);
-            archivo.delete();
-
+            t.titulo = nombre;
+            t.texto = "Guardando…";
+            avisar(true);
+            Uri uri = Guardar.enDescargas(this, new File(ruta), nombre, ext);
+            try {
+                mod.callAttr("terminar", ruta);
+            } catch (Throwable ignorado) {
+            }
             Historial.agregar(this, nombre, uri == null ? null : uri.toString(), ext, true);
             notifFinal(true, nombre, uri, ext);
-        } catch (Throwable t) {
-            String msg = Motor.mensajeDe(t);
-            Historial.agregar(this, "Error: " + msg, null, null, false);
-            notifFinal(false, msg, null, null);
+        } catch (Throwable e) {
+            String msg = Motor.mensajeDe(e);
+            Historial.agregar(this, msg, null, null, false);
+            notifFinal(false, msg + "\n" + t.titulo, null, null);
         } finally {
-            int quedan = pendientes.decrementAndGet();
-            if (quedan <= 0) {
-                publicar(false, "", "", -1);
-                principal.post(this::terminarSiNoHayMas);
+            synchronized (trabajos) {
+                trabajos.remove(t);
             }
+            avisar(true);
+            principal.post(this::terminarSiNoHayMas);
         }
     }
 
     private void terminarSiNoHayMas() {
-        if (pendientes.get() > 0) return;
+        synchronized (trabajos) {
+            if (!trabajos.isEmpty()) return;
+        }
         if (bloqueo.isHeld()) bloqueo.release();
-        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
-        else stopForeground(true);
+        stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelfResult(ultimoStartId);
     }
 
@@ -143,34 +185,53 @@ public class Servicio extends Service {
 
     /** Python llama a progreso(pct, texto) mientras descarga. */
     public class Aviso {
-        private final String titulo;
-        private long ultimo = 0;
-        private String ultimoTexto = "";
+        private final Trabajo t;
 
-        Aviso(String titulo) {
-            this.titulo = titulo;
+        Aviso(Trabajo t) {
+            this.t = t;
         }
 
         public void progreso(int pct, String texto) {
-            long ahora = SystemClock.uptimeMillis();
-            if (texto.equals(ultimoTexto) && ahora - ultimo < 700 && pct != 100) return;
-            ultimo = ahora;
-            ultimoTexto = texto;
-            publicar(true, titulo, texto, pct);
+            boolean cambioTexto = !texto.equals(t.texto);
+            t.pct = pct;
+            t.texto = texto;
+            avisar(cambioTexto);
         }
     }
 
-    private void publicar(boolean activo, String titulo, String texto, int pct) {
-        synchronized (estado) {
-            estado.activo = activo;
-            estado.titulo = titulo;
-            estado.texto = texto;
-            estado.pct = pct;
-            estado.enCola = Math.max(0, pendientes.get() - 1);
+    /** Actualiza la notificación y la pantalla (como mucho ~2 veces por segundo). */
+    private void avisar(boolean forzar) {
+        long ahora = SystemClock.uptimeMillis();
+        synchronized (this) {
+            if (!forzar && ahora - ultimaNotif < 500) return;
+            ultimaNotif = ahora;
         }
-        if (activo) {
-            String linea = texto;
-            if (estado.enCola > 0) linea += "  ·  " + estado.enCola + " en cola";
+        List<Trabajo> lista = copia();
+        int activos = 0, suma = 0, conPct = 0;
+        Trabajo primero = null;
+        for (Trabajo t : lista) {
+            if (!t.activo) continue;
+            activos++;
+            if (primero == null) primero = t;
+            if (t.pct >= 0) {
+                suma += t.pct;
+                conPct++;
+            }
+        }
+        int enCola = lista.size() - activos;
+        if (!lista.isEmpty()) {
+            String titulo, linea;
+            int pct;
+            if (activos <= 1 && primero != null) {
+                titulo = primero.titulo;
+                linea = primero.texto + (primero.pct >= 0 ? "  " + primero.pct + "%" : "");
+                pct = primero.pct;
+            } else {
+                titulo = "Descargando " + activos + " archivos";
+                linea = "";
+                pct = conPct > 0 ? suma / conPct : -1;
+            }
+            if (enCola > 0) linea += (linea.isEmpty() ? "" : "  ·  ") + enCola + " en cola";
             nm.notify(ID_PROGRESO, notifProgreso(titulo, linea, pct));
         }
         principal.post(() -> {
@@ -202,28 +263,30 @@ public class Servicio extends Service {
     }
 
     private void notifFinal(boolean ok, String texto, Uri uri, String ext) {
+        int id = siguienteId.getAndIncrement();
         PendingIntent toque = abrirApp();
         if (ok && uri != null) {
             Intent ver = new Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, Guardar.tipo(ext))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            toque = PendingIntent.getActivity(this, siguienteId.get(), ver,
+            toque = PendingIntent.getActivity(this, id, ver,
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         }
         Notification n = constructor(CANAL_LISTO)
                 .setSmallIcon(R.drawable.ic_noti)
-                .setContentTitle(ok ? "✅ Descargado" : "❌ No se pudo descargar")
+                .setContentTitle(ok ? ("mp4".equals(ext) ? "🎬 Video listo" : "🎵 Audio listo") : "No se pudo descargar")
                 .setContentText(texto)
                 .setStyle(new Notification.BigTextStyle().bigText(texto))
                 .setAutoCancel(true)
+                .setGroup("terminadas")
                 .setContentIntent(toque)
                 .build();
-        nm.notify(siguienteId.getAndIncrement(), n);
+        nm.notify(id, n);
     }
 
     @Override
     public void onDestroy() {
-        cola.shutdown();
+        if (pool != null) pool.shutdown();
         if (bloqueo != null && bloqueo.isHeld()) bloqueo.release();
         super.onDestroy();
     }

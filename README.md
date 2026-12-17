@@ -1,19 +1,22 @@
-# Descargador
+# OpusFile
 
-App de Android para descargar música (**MP3**) y videos (**MP4**) de YouTube y YouTube Music.
+App de Android para guardar audio y video de YouTube, YouTube Music, TikTok, Instagram, Facebook, X y muchos sitios más.
 
 ## Instalar
 
 1. En el celular abre este enlace y descarga el APK:
-   **https://github.com/Jackvreck/descargador/raw/main/apk/Descargador.apk**
+   **https://github.com/Jackvreck/descargador/raw/main/apk/OpusFile.apk**
 2. Ábrelo y toca **Instalar** (si lo pide, permite "instalar apps de esta fuente").
 
 ## Usar
 
-- **Copiar y pegar:** copia el enlace en YouTube, abre la app (el enlace aparece solo) y toca **MP3** o **MP4**.
-- **Compartir:** en YouTube o YouTube Music toca **Compartir → Descargar MP3** o **Descargar MP4**. Se descarga solo.
+- **Compartir:** en cualquier app toca **Compartir → OpusFile**. Aparece un menú con
+  **Audio** (MP3: 192 / 128 / 64 kbps) y **Video** (MP4: 1080p / 720p / 480p), con el peso aproximado de cada opción.
+- **Copiar y pegar:** copia el enlace, abre OpusFile (el enlace aparece solo), elige Audio o Video y la calidad, y toca **Descargar**.
+- **Solo una parte:** activa "Solo una parte" y escribe desde y hasta qué minuto (ej. `1:30` a `2:45`).
+- **Listas:** comparte una lista de YouTube (o activa "Descargar toda la lista") y se descargan 3 archivos a la vez.
 
 Los archivos quedan en la carpeta **Descargas** del celular.
-Los enlaces de YouTube Music se guardan como `Artista - Canción`; los de YouTube normal, con el título del video.
+Los enlaces de YouTube Music se guardan como `Artista - Canción`; el resto, con el título.
 
-El motor (yt-dlp) se actualiza solo una vez al día, así que no hace falta reinstalar la app cuando YouTube cambia.
+El motor (yt-dlp) se actualiza solo una vez al día.

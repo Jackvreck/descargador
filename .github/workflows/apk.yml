@@ -71,11 +71,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p apk
-          cp android/app/build/outputs/apk/release/app-release.apk apk/Descargador.apk
+          cp android/app/build/outputs/apk/release/app-release.apk apk/OpusFile.apk
           ls -la apk
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add apk/Descargador.apk
+          git rm -q --ignore-unmatch apk/Descargador.apk
+          git add apk/OpusFile.apk
           git commit -m "APK compilado automáticamente" || echo "sin cambios"
           git pull --rebase origin main || true
           git push origin HEAD:main
