@@ -1,0 +1,99 @@
+name: Compilar app Android
+
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', 'native/**', '.github/workflows/apk.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Recuperar programas ya compilados (FFmpeg, QuickJS)
+        id: cache-nativos
+        uses: actions/cache/restore@v4
+        with:
+          path: native/out
+          key: nativos-${{ hashFiles('native/compilar.sh', 'native/ffmpeg_flags.sh') }}
+
+      - name: Compilar FFmpeg y QuickJS para Android
+        if: steps.cache-nativos.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p logs
+          set -o pipefail
+          bash native/compilar.sh 2>&1 | tee logs/nativos.txt
+
+      - name: Guardar programas compilados para la próxima vez
+        if: steps.cache-nativos.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: native/out
+          key: nativos-${{ hashFiles('native/compilar.sh', 'native/ffmpeg_flags.sh') }}
+
+      - name: Compilar APK
+        shell: bash
+        run: |
+          mkdir -p logs
+          (
+            set -ex
+            export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+            mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
+            cp native/out/*.so android/app/src/main/jniLibs/arm64-v8a/
+            curl -fsSL --retry 3 -o android/app/src/main/assets/yt-dlp.zip \
+              https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp
+            ls -la android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
+            which python3.12 && python3.12 --version
+            wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip -O /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /tmp
+            cd android
+            /tmp/gradle-8.9/bin/gradle assembleRelease --no-daemon --stacktrace
+          ) > logs/apk.txt 2>&1
+          status=$?
+          tail -80 logs/apk.txt
+          exit $status
+
+      - name: Publicar APK
+        shell: bash
+        run: |
+          mkdir -p apk
+          cp android/app/build/outputs/apk/release/app-release.apk apk/Descargador.apk
+          ls -la apk
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add apk/Descargador.apk
+          git commit -m "APK compilado automáticamente" || echo "sin cambios"
+          git pull --rebase origin main || true
+          git push origin HEAD:main
+
+      - name: Guardar registros de compilación
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p /tmp/registros
+          cp logs/*.txt /tmp/registros/ 2>/dev/null || echo "no se generaron registros" > /tmp/registros/vacio.txt
+          echo "${{ job.status }}" > /tmp/registros/estado.txt
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git stash -u -q || true
+          git checkout --orphan registro-tmp
+          git rm -rf --cached . -q
+          rm -rf ./*
+          cp /tmp/registros/* .
+          git add -f *.txt
+          git commit -q -m "Registro de compilación (${{ job.status }})"
+          git push -f origin HEAD:build-logs

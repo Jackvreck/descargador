@@ -1,0 +1,49 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+android {
+    namespace 'com.jackvreck.descargador'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.jackvreck.descargador'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    signingConfigs {
+        release {
+            storeFile file('descargador.keystore')
+            storePassword 'descargador123'
+            keyAlias 'descargador'
+            keyPassword 'descargador123'
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+    // Los programas (ffmpeg, qjs) tienen que quedar como archivos ejecutables
+    packagingOptions {
+        jniLibs { useLegacyPackaging true }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+        pip {
+            install "certifi"
+            install "mutagen"
+        }
+    }
+}

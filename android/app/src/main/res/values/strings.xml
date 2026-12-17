@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Descargador</string>
+    <string name="compartir_mp3">Descargar MP3</string>
+    <string name="compartir_mp4">Descargar MP4</string>
+</resources>
