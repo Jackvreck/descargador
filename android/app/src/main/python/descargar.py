@@ -572,6 +572,8 @@ def terminar(ruta):
 # (clientes de YouTube, ruta). Ruta None = archivo directo (lo normal),
 # "hls" = por segmentos (otro sistema de YouTube), "18" = formato clásico 360p con audio.
 _INTENTOS_YOUTUBE = (
+    (("android", "web"), None),                         # igual que el programa de la PC (funciona allí)
+    (("android",), None),                               # solo el cliente android
     (("default", "-visionos"), None),                   # recomendado por yt-dlp: visionos da 403 (dic 2026)
     (("default", "ios_producer", "-visionos"), None),   # respaldo sugerido por yt-dlp
     (None, None),                                       # lo que yt-dlp usa por defecto
