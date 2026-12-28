@@ -78,9 +78,9 @@ class _Silencio:
     def warning(self, msg):
         # Guardar avisos útiles para diagnosticar (JavaScript, PO token, retos de YouTube…)
         t = str(msg)
-        if re.search(r"challenge|javascript|js runtime|po token|nsig|signature|sabr|missing a url", t, re.I):
+        if "[youtube" in t.lower() or re.search(r"challenge|javascript|po token|sabr|bot", t, re.I):
             t = re.sub(r"\x1b\[[0-9;]*m", "", t).replace("WARNING: ", "")
-            if t[:80] not in "".join(self.avisos) and len(self.avisos) < 2:
+            if t[:80] not in "".join(self.avisos) and len(self.avisos) < 4:
                 self.avisos.append(t[:140])
 
     def error(self, msg):
@@ -570,10 +570,10 @@ def terminar(ruta):
 
 # Si YouTube falla con sus clientes por defecto, se reintenta con otros
 _INTENTOS_YOUTUBE = (
-    None,                               # lo que yt-dlp usa por defecto
-    ("visionos",),                      # no necesita resolver el JavaScript de YouTube
-    ("ios_producer",),                  # tampoco necesita JavaScript
-    ("tv", "web_safari"),               # clientes con JavaScript distintos a los de por defecto
+    ("default", "-visionos"),                   # recomendado por yt-dlp: visionos da 403 (dic 2026)
+    ("default", "ios_producer", "-visionos"),   # respaldo sugerido por yt-dlp
+    None,                                       # lo que yt-dlp usa por defecto
+    ("tv", "tv_downgraded", "web_safari"),      # otros clientes con JavaScript
 )
 _NO_REINTENTAR = ("private", "unavailable", "not available in your country", "removed", "copyright",
                   "fragmento", "escribe el tiempo", "no space", "confirm your age", "members only",

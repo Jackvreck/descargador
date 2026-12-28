@@ -18,9 +18,9 @@ import urllib.request
 import zipfile
 
 _ESTADO = {}
-_URL_YTDLP = "https://github.com/yt-dlp/yt-dlp/releases/download/{}/yt-dlp"
-_URL_ULTIMA = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
-_URL_API = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+_URL_YTDLP = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/{}/yt-dlp"
+_URL_ULTIMA = "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp"
+_URL_API = "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest"
 
 
 # ---------------------------------------------------------------- utilidades

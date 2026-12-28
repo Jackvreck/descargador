@@ -55,7 +55,7 @@ jobs:
             mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
             cp native/out/*.so android/app/src/main/jniLibs/arm64-v8a/
             curl -fsSL --retry 3 -o android/app/src/main/assets/yt-dlp.zip \
-              https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp
+              https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp
             ls -la android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
             which python3.12 && python3.12 --version
             wget -q https://services.gradle.org/distributions/gradle-8.9-bin.zip -O /tmp/gradle.zip
