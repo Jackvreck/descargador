@@ -190,7 +190,12 @@ public class MainActivity extends Activity implements Servicio.Oyente {
         motorTexto = Ui.texto(this, "", 11, Ui.TENUE, false);
         motorTexto.setGravity(Gravity.CENTER);
         motorTexto.setPadding(0, dp(14), 0, 0);
-        motorTexto.setOnClickListener(v -> buscarActualizacion());
+        motorTexto.setOnClickListener(v -> new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setItems(new String[]{"Buscar actualización del motor", "Diagnóstico"}, (d, i) -> {
+                    if (i == 0) buscarActualizacion();
+                    else diagnostico();
+                })
+                .show());
         col.addView(motorTexto);
         return scroll;
     }
@@ -367,7 +372,31 @@ public class MainActivity extends Activity implements Servicio.Oyente {
     private void cargarVersionMotor() {
         new Thread(() -> {
             String v = Motor.version(getApplicationContext());
-            runOnUiThread(() -> motorTexto.setText("Motor " + v + "  ·  buscar actualización"));
+            runOnUiThread(() -> motorTexto.setText("Motor " + v + "  ·  actualizar / diagnóstico"));
+        }).start();
+    }
+
+    private void diagnostico() {
+        Toast.makeText(this, "Revisando…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String r;
+            try {
+                r = Motor.modulo(getApplicationContext()).callAttr("diagnostico").toString();
+            } catch (Throwable t) {
+                r = "Falló el diagnóstico: " + t.getMessage();
+            }
+            final String texto = r + "\nOpusFile " + versionApp() + " · Android " + Build.VERSION.RELEASE
+                    + " · " + Build.MANUFACTURER + " " + Build.MODEL;
+            runOnUiThread(() -> new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Diagnóstico")
+                    .setMessage(texto)
+                    .setPositiveButton("Copiar", (d, w) -> {
+                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Diagnóstico OpusFile", texto));
+                        Toast.makeText(this, "Copiado", Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("Cerrar", null)
+                    .show());
         }).start();
     }
 

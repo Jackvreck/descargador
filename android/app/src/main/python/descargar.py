@@ -18,6 +18,7 @@ import time
 import uuid
 from urllib.parse import parse_qs, urlparse
 
+import arreglos
 import motor
 import spotify
 
@@ -37,13 +38,14 @@ def _nativo(nombre):
 
 
 def _base(logger, clientes=None):
+    arreglos.aplicar()
     extra = {"youtube": {"player_client": list(clientes)}} if clientes else {}
     return {
         "extractor_args": extra,
         "noplaylist": True,
         "extract_flat": "in_playlist",
         "quiet": True,
-        "no_warnings": True,
+        "no_warnings": False,  # los avisos van al logger (no se muestran), sirven para el diagnóstico
         "noprogress": True,
         "logger": logger,
         "ffmpeg_location": _nativo("libffmpeg.so"),
@@ -91,7 +93,49 @@ def precalentar():
     import yt_dlp.downloader.http  # noqa: F401
     import yt_dlp.extractor.youtube  # noqa: F401
     import yt_dlp.postprocessor.ffmpeg  # noqa: F401
+    arreglos.aplicar()
     return yt_dlp.version.__version__
+
+
+def diagnostico():
+    """Texto con el estado del motor, para revisar problemas."""
+    import yt_dlp
+    arreglos.aplicar()
+    lineas = [f"yt-dlp {yt_dlp.version.__version__}"]
+    try:
+        import yt_dlp_ejs
+        lineas.append(f"ejs {yt_dlp_ejs.version}")
+    except Exception as e:
+        lineas.append(f"ejs: falta ({e})")
+    qjs = _nativo("libqjs.so")
+    try:
+        r = subprocess.run([qjs, "--help"], capture_output=True, text=True, timeout=30)
+        lineas.append(f"qjs --help -> código {r.returncode}; stdout: {r.stdout.strip()[:80]!r}; stderr: {r.stderr.strip()[:200]!r}")
+    except Exception as e:
+        lineas.append(f"qjs no se pudo ejecutar: {e}")
+    try:
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+            f.write("let s=0; for (let i=0;i<3e6;i++) s+=i%7; console.log('ok', s);")
+        t = time.time()
+        r = subprocess.run([qjs, "--script", f.name], capture_output=True, text=True, timeout=60)
+        os.remove(f.name)
+        lineas.append(f"qjs prueba -> código {r.returncode}, {time.time() - t:.1f}s; stdout: {r.stdout.strip()!r}; stderr: {r.stderr.strip()[:200]!r}")
+    except Exception as e:
+        lineas.append(f"qjs prueba falló: {e}")
+    try:
+        from yt_dlp.utils._jsruntime import QuickJsRuntime
+        info = QuickJsRuntime(qjs).info
+        lineas.append(f"yt-dlp detecta: {info.name} {info.version} soportado={info.supported}" if info else "yt-dlp detecta: nada")
+    except Exception as e:
+        lineas.append(f"detección falló: {e}")
+    try:
+        r = subprocess.run([_nativo("libffmpeg.so"), "-version"], capture_output=True, text=True, timeout=30)
+        lineas.append((r.stdout.splitlines() or ["ffmpeg: sin salida"])[0][:80])
+    except Exception as e:
+        lineas.append(f"ffmpeg no se pudo ejecutar: {e}")
+    lineas.append(arreglos.resumen())
+    return "\n".join(lineas)
 
 
 def _segundos(texto):
@@ -251,6 +295,8 @@ def mensaje_de_error(error):
         return "Ese video tiene restricción de edad y pide iniciar sesión."
     if "sign in" in t or "login" in t or "log in" in t:
         return "Ese sitio pide iniciar sesión para ese contenido."
+    if "requested format is not available" in t or "format is not available" in t:
+        return "No está disponible esa calidad. Prueba con otra."
     if "unavailable" in t or "not available" in t or "removed" in t:
         return "Ese contenido no está disponible."
     if ("network" in t or "connection" in t or "timed out" in t
@@ -262,8 +308,6 @@ def mensaje_de_error(error):
         return "YouTube rechazó la descarga (error 400)."
     if "403" in t or "forbidden" in t:
         return "YouTube rechazó la descarga (error 403). Prueba otra vez en unos minutos."
-    if "requested format is not available" in t or "format is not available" in t:
-        return "No está disponible esa calidad. Prueba con otra."
     if "429" in t or "too many requests" in t:
         return "Demasiadas descargas seguidas; el sitio pidió esperar unos minutos."
     if "ffmpeg" in t:
@@ -580,6 +624,8 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
             if n == 0:
                 shutil.rmtree(os.path.join(motor._ESTADO["files"], "cache-ytdlp"), ignore_errors=True)
             aviso.progreso(-1, f"Reintentando ({n + 2}/{len(intentos)})…")
+    if _usa_youtube(url):
+        historial.append(arreglos.resumen())
     if len(historial) > 1:
         amigable = str(ultimo).split("\n[detalle] ", 1)[0]
         raise RuntimeError(f"{amigable}\n[detalle] " + "\n".join(historial))
