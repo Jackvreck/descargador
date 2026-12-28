@@ -53,7 +53,6 @@ def _base(logger, clientes=None):
         "retries": 5,
         "fragment_retries": 5,
         "extractor_retries": 2,
-        "http_chunk_size": 10 * 1024 * 1024,
         "concurrent_fragment_downloads": 4,
         "overwrites": True,
         "enable_file_urls": PERMITIR_ARCHIVOS,
@@ -63,10 +62,24 @@ def _base(logger, clientes=None):
 class _Silencio:
     def __init__(self):
         self.ultimo_error = ""
+        self.formato = ""
+        self.avisos = []
 
-    def debug(self, msg): pass
-    def info(self, msg): pass
-    def warning(self, msg): pass
+    def debug(self, msg):
+        # "[info] abc: Downloading 1 format(s): 140" -> recordar qué formato se eligió
+        m = re.search(r"Downloading \d+ format\(s\): (\S+)", str(msg))
+        if m and f"[{m.group(1)}]" not in self.formato:
+            self.formato += f" [{m.group(1)}]"
+
+    def info(self, msg):
+        self.debug(msg)
+    def warning(self, msg):
+        # Guardar avisos útiles para diagnosticar (JavaScript, PO token, retos de YouTube…)
+        t = str(msg)
+        if re.search(r"challenge|javascript|js runtime|po token|nsig|signature|sabr|missing a url", t, re.I):
+            t = re.sub(r"\x1b\[[0-9;]*m", "", t).replace("WARNING: ", "")
+            if t[:80] not in "".join(self.avisos) and len(self.avisos) < 2:
+                self.avisos.append(t[:140])
 
     def error(self, msg):
         self.ultimo_error = msg
@@ -245,6 +258,8 @@ def mensaje_de_error(error):
         return "No hay conexión a internet o es muy lenta."
     if "no space" in t:
         return "No queda espacio en el celular."
+    if "http error 400" in t or "bad request" in t:
+        return "YouTube rechazó la descarga (error 400)."
     if "403" in t or "forbidden" in t:
         return "YouTube rechazó la descarga (error 403). Prueba otra vez en unos minutos."
     if "requested format is not available" in t or "format is not available" in t:
@@ -510,7 +525,12 @@ def terminar(ruta):
 
 
 # Si YouTube falla con sus clientes por defecto, se reintenta con otros
-_INTENTOS_YOUTUBE = (None, ("tv_samsung", "tv", "web_safari"), ("android_vr", "mweb", "tv_downgraded"))
+_INTENTOS_YOUTUBE = (
+    None,                               # lo que yt-dlp usa por defecto
+    ("visionos",),                      # no necesita resolver el JavaScript de YouTube
+    ("ios_producer",),                  # tampoco necesita JavaScript
+    ("tv", "web_safari"),               # clientes con JavaScript distintos a los de por defecto
+)
 _NO_REINTENTAR = ("private", "unavailable", "not available in your country", "removed", "copyright",
                   "fragmento", "escribe el tiempo", "no space", "confirm your age", "members only",
                   "join this channel", "premiere", "live event will begin")
@@ -536,6 +556,7 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
     _limpiar_trabajos_viejos()
     intentos = _INTENTOS_YOUTUBE if _usa_youtube(url) else (None,)
     ultimo = None
+    historial = []
     for n, clientes in enumerate(intentos):
         trabajo = os.path.join(_carpeta_trabajos(), uuid.uuid4().hex[:12])
         os.makedirs(trabajo, exist_ok=True)
@@ -546,6 +567,11 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
             shutil.rmtree(trabajo, ignore_errors=True)
             ultimo = _error(e, logger)
             texto_error = str(ultimo).lower()
+            nombre_intento = "+".join(clientes) if clientes else "defecto"
+            linea = f"{n + 1}) {nombre_intento}{logger.formato}: {_detalle(str(ultimo).split('[detalle] ', 1)[-1])[:160]}"
+            if logger.avisos:
+                linea += "\n   ⚠ " + "\n   ⚠ ".join(logger.avisos)
+            historial.append(linea)
             if n + 1 >= len(intentos) or any(x in texto_error for x in _NO_REINTENTAR):
                 break
             # Antes de reintentar: olvidar el análisis guardado y la caché del reproductor de YouTube
@@ -554,6 +580,9 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
             if n == 0:
                 shutil.rmtree(os.path.join(motor._ESTADO["files"], "cache-ytdlp"), ignore_errors=True)
             aviso.progreso(-1, f"Reintentando ({n + 2}/{len(intentos)})…")
+    if len(historial) > 1:
+        amigable = str(ultimo).split("\n[detalle] ", 1)[0]
+        raise RuntimeError(f"{amigable}\n[detalle] " + "\n".join(historial))
     raise ultimo
 
 
@@ -578,6 +607,9 @@ def _intento(url, tipo, calidad, ini, fin, aviso, trabajo, logger, clientes):
         nombre += f" ({_reloj(ini or 0)}-{_reloj(fin or dur)})".replace(":", ".")
 
     def al_descargar(d):
+        fi = d.get("info_dict") or {}
+        if fi.get("format_id") and f"[{fi['format_id']}]" not in logger.formato:
+            logger.formato += f" [{fi['format_id']}]"
         if d.get("status") == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             hecho = d.get("downloaded_bytes") or 0
