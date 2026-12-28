@@ -248,6 +248,7 @@ public class MainActivity extends Activity implements Servicio.Oyente {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
             lp.setMargins(0, 0, 0, dp(6));
             if (it.ok && !it.uri.isEmpty()) fila.setOnClickListener(v -> abrir(it));
+            else if (!it.ok) fila.setOnClickListener(v -> verDetalle(it));
             recientes.addView(fila, lp);
         }
     }
@@ -335,6 +336,31 @@ public class MainActivity extends Activity implements Servicio.Oyente {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } catch (Exception e) {
             Toast.makeText(this, "No se pudo abrir (¿lo borraste?)", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Muestra el error técnico de una descarga fallida, con opción de copiarlo. */
+    private void verDetalle(Historial.Item it) {
+        String detalle = it.detalle == null || it.detalle.isEmpty() ? "(sin detalle)" : it.detalle;
+        String texto = it.nombre + "\n\n" + detalle + "\n\nMotor " + Motor.version(this)
+                + " · OpusFile " + versionApp();
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Detalle del error")
+                .setMessage(texto)
+                .setPositiveButton("Copiar", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Error OpusFile", texto));
+                    Toast.makeText(this, "Copiado", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cerrar", null)
+                .show();
+    }
+
+    private String versionApp() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
         }
     }
 

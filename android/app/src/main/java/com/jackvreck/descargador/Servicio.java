@@ -163,8 +163,9 @@ public class Servicio extends Service {
             notifFinal(true, nota.isEmpty() ? nombre : nombre + "\n⚠️ " + nota, uri, ext);
         } catch (Throwable e) {
             String msg = Motor.mensajeDe(e);
-            Historial.agregar(this, msg, null, null, false);
-            notifFinal(false, msg + "\n" + t.titulo, null, null);
+            String detalle = t.url + "\n" + Motor.detalleDe(e);
+            Historial.agregar(this, msg, null, null, false, detalle);
+            notifFinal(false, msg + "\n" + t.titulo + "\nToca para ver el detalle.", null, null);
         } finally {
             synchronized (trabajos) {
                 trabajos.remove(t);

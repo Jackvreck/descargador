@@ -14,14 +14,15 @@ final class Historial {
     static final int MAXIMO = 15;
 
     static final class Item {
-        final String nombre, uri, ext;
+        final String nombre, uri, ext, detalle;
         final boolean ok;
 
-        Item(String nombre, String uri, String ext, boolean ok) {
+        Item(String nombre, String uri, String ext, boolean ok, String detalle) {
             this.nombre = nombre;
             this.uri = uri;
             this.ext = ext;
             this.ok = ok;
+            this.detalle = detalle;
         }
     }
 
@@ -31,7 +32,11 @@ final class Historial {
         return c.getSharedPreferences("historial", Context.MODE_PRIVATE);
     }
 
-    static synchronized void agregar(Context c, String nombre, String uri, String ext, boolean ok) {
+    static void agregar(Context c, String nombre, String uri, String ext, boolean ok) {
+        agregar(c, nombre, uri, ext, ok, "");
+    }
+
+    static synchronized void agregar(Context c, String nombre, String uri, String ext, boolean ok, String detalle) {
         try {
             JSONArray viejo = new JSONArray(prefs(c).getString("items", "[]"));
             JSONArray nuevo = new JSONArray();
@@ -40,6 +45,7 @@ final class Historial {
             o.put("u", uri == null ? "" : uri);
             o.put("e", ext == null ? "" : ext);
             o.put("ok", ok);
+            o.put("d", detalle == null ? "" : detalle);
             nuevo.put(o);
             for (int i = 0; i < viejo.length() && nuevo.length() < MAXIMO; i++) nuevo.put(viejo.get(i));
             prefs(c).edit().putString("items", nuevo.toString()).apply();
@@ -53,7 +59,7 @@ final class Historial {
             JSONArray a = new JSONArray(prefs(c).getString("items", "[]"));
             for (int i = 0; i < a.length(); i++) {
                 JSONObject o = a.getJSONObject(i);
-                lista.add(new Item(o.optString("n"), o.optString("u"), o.optString("e"), o.optBoolean("ok", true)));
+                lista.add(new Item(o.optString("n"), o.optString("u"), o.optString("e"), o.optBoolean("ok", true), o.optString("d")));
             }
         } catch (Exception ignorado) {
         }

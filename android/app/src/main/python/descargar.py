@@ -36,8 +36,10 @@ def _nativo(nombre):
     return os.path.join(motor._ESTADO["native"], nombre)
 
 
-def _base(logger):
+def _base(logger, clientes=None):
+    extra = {"youtube": {"player_client": list(clientes)}} if clientes else {}
     return {
+        "extractor_args": extra,
         "noplaylist": True,
         "extract_flat": "in_playlist",
         "quiet": True,
@@ -202,8 +204,26 @@ def nombre_y_etiquetas(info, url):
 
 
 # ---------------------------------------------------------------- errores
+def _detalle(texto):
+    """Última línea técnica del error, sin códigos de color, para poder revisarla después."""
+    texto = re.sub(r"\x1b\[[0-9;]*m", "", str(texto or "")).strip()
+    lineas = [l.strip() for l in texto.splitlines() if l.strip()]
+    errores = [l for l in lineas if "ERROR" in l or "Error" in l]
+    linea = (errores or lineas or [""])[-1]
+    return linea[:400]
+
+
+def _error(e, logger=None):
+    """RuntimeError con el mensaje para el usuario y, en otra línea, el detalle técnico."""
+    extra = logger.ultimo_error if logger and logger.ultimo_error not in str(e) else ""
+    crudo = f"{e} {extra}"
+    return RuntimeError(f"{mensaje_de_error(crudo)}\n[detalle] {_detalle(crudo)}")
+
+
 def mensaje_de_error(error):
     t = str(error).lower()
+    if "not a bot" in t or "confirm you" in t and "bot" in t:
+        return "YouTube frenó la descarga porque cree que eres un bot. Prueba con datos móviles o en unos minutos."
     if "escribe el tiempo" in t or "fragmento" in t or "spotify" in t or "youtube music" in t:
         return str(error)
     if "unsupported url" in t or "is not a valid url" in t or "no se encontró un enlace" in t:
@@ -225,6 +245,12 @@ def mensaje_de_error(error):
         return "No hay conexión a internet o es muy lenta."
     if "no space" in t:
         return "No queda espacio en el celular."
+    if "403" in t or "forbidden" in t:
+        return "YouTube rechazó la descarga (error 403). Prueba otra vez en unos minutos."
+    if "requested format is not available" in t or "format is not available" in t:
+        return "No está disponible esa calidad. Prueba con otra."
+    if "429" in t or "too many requests" in t:
+        return "Demasiadas descargas seguidas; el sitio pidió esperar unos minutos."
     if "ffmpeg" in t:
         return "Falló la conversión del archivo."
     return "No se pudo descargar. Prueba otra vez o con otro enlace."
@@ -375,7 +401,7 @@ def analizar(texto):
         hay_video = _tiene_video(info) and datos["fuente"] != "Spotify"
         tam_video = [_tamano_video(info, CALIDAD_VIDEO[c]) for c in _ORDEN] if hay_video else [0, 0, 0]
     except Exception as e:
-        raise RuntimeError(mensaje_de_error(f"{e} {logger.ultimo_error}")) from None
+        raise _error(e, logger) from None
 
     return {"tipo": "video", "url": url, "titulo": datos["nombre"], "sitio": datos["fuente"],
             "duracion": dur, "duracion_texto": _reloj(dur) if dur else "",
@@ -483,9 +509,18 @@ def terminar(ruta):
         shutil.rmtree(carpeta, ignore_errors=True)
 
 
-def descargar(texto, tipo, calidad, desde, hasta, aviso):
-    import yt_dlp
+# Si YouTube falla con sus clientes por defecto, se reintenta con otros
+_INTENTOS_YOUTUBE = (None, ("tv_samsung", "tv", "web_safari"), ("android_vr", "mweb", "tv_downgraded"))
+_NO_REINTENTAR = ("private", "unavailable", "not available in your country", "removed", "copyright",
+                  "fragmento", "escribe el tiempo", "no space", "confirm your age", "members only",
+                  "join this channel", "premiere", "live event will begin")
 
+
+def _usa_youtube(url):
+    return _es_youtube(url) or spotify.es_spotify(url)
+
+
+def descargar(texto, tipo, calidad, desde, hasta, aviso):
     tipo = "video" if str(tipo).lower() == "video" else "audio"
     calidad = str(calidad).lower() if str(calidad).lower() in _ORDEN else "alta"
     url = extraer_url(texto)
@@ -499,84 +534,102 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
         raise RuntimeError("El final del fragmento tiene que ser después del inicio.")
 
     _limpiar_trabajos_viejos()
-    trabajo = os.path.join(_carpeta_trabajos(), uuid.uuid4().hex[:12])
-    os.makedirs(trabajo, exist_ok=True)
-
-    logger = _Silencio()
-    opciones = _base(logger)
-    try:
-        aviso.progreso(-1, "Buscando…")
-        with yt_dlp.YoutubeDL(opciones) as ydl:
-            datos = _resolver(url, ydl, aviso)
-        if datos["lista"]:
+    intentos = _INTENTOS_YOUTUBE if _usa_youtube(url) else (None,)
+    ultimo = None
+    for n, clientes in enumerate(intentos):
+        trabajo = os.path.join(_carpeta_trabajos(), uuid.uuid4().hex[:12])
+        os.makedirs(trabajo, exist_ok=True)
+        logger = _Silencio()
+        try:
+            return _intento(url, tipo, calidad, ini, fin, aviso, trabajo, logger, clientes)
+        except Exception as e:
             shutil.rmtree(trabajo, ignore_errors=True)
-            return {"lista": datos["urls"], "titulos": datos["titulos"], "titulo": datos["titulo"]}
+            ultimo = _error(e, logger)
+            texto_error = str(ultimo).lower()
+            if n + 1 >= len(intentos) or any(x in texto_error for x in _NO_REINTENTAR):
+                break
+            # Antes de reintentar: olvidar el análisis guardado y la caché del reproductor de YouTube
+            with _CACHE_LOCK:
+                _CACHE.pop(url, None)
+            if n == 0:
+                shutil.rmtree(os.path.join(motor._ESTADO["files"], "cache-ytdlp"), ignore_errors=True)
+            aviso.progreso(-1, f"Reintentando ({n + 2}/{len(intentos)})…")
+    raise ultimo
 
-        info, nombre, etiquetas = datos["info"], datos["nombre"], dict(datos["etiquetas"])
-        if tipo == "video" and (not _tiene_video(info) or datos["fuente"] == "Spotify"):
-            tipo = "audio"  # SoundCloud, Spotify…: solo hay audio
-        dur = info.get("duration") or 0
-        if ini and dur and ini >= dur:
-            raise RuntimeError("El inicio del fragmento es mayor que la duración.")
-        if ini is not None or fin is not None:
-            nombre += f" ({_reloj(ini or 0)}-{_reloj(fin or dur)})".replace(":", ".")
 
-        def al_descargar(d):
-            if d.get("status") == "downloading":
-                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                hecho = d.get("downloaded_bytes") or 0
-                pct = int(hecho * 100 / total) if total else -1
-                parte = ""
-                if tipo == "video":
-                    fi = d.get("info_dict") or {}
-                    if fi.get("vcodec") == "none":
-                        parte = " audio"
-                    elif fi.get("acodec") == "none":
-                        parte = " video"
-                aviso.progreso(pct, f"Descargando{parte}…")
+def _intento(url, tipo, calidad, ini, fin, aviso, trabajo, logger, clientes):
+    import yt_dlp
 
-        def al_procesar(d):
-            if d.get("status") == "started" and d.get("postprocessor") == "Merger":
-                aviso.progreso(-1, "Uniendo video y audio…")
+    opciones = _base(logger, clientes)
+    aviso.progreso(-1, "Buscando…")
+    with yt_dlp.YoutubeDL(opciones) as ydl:
+        datos = _resolver(url, ydl, aviso)
+    if datos["lista"]:
+        shutil.rmtree(trabajo, ignore_errors=True)
+        return {"lista": datos["urls"], "titulos": datos["titulos"], "titulo": datos["titulo"]}
 
-        opciones.update({
-            "outtmpl": os.path.join(trabajo, "descarga.%(ext)s"),
-            "paths": {"temp": trabajo},
-            "progress_hooks": [al_descargar],
-            "postprocessor_hooks": [al_procesar],
-        })
-        if tipo == "audio":
-            opciones["format"] = _FORMATO_AUDIO
-        else:
-            opciones["format"] = _FORMATO_VIDEO
-            opciones["format_sort"] = _orden_video(CALIDAD_VIDEO[calidad])
-            opciones["merge_output_format"] = "mp4"
+    info, nombre, etiquetas = datos["info"], datos["nombre"], dict(datos["etiquetas"])
+    if tipo == "video" and (not _tiene_video(info) or datos["fuente"] == "Spotify"):
+        tipo = "audio"  # SoundCloud, Spotify…: solo hay audio
+    dur = info.get("duration") or 0
+    if ini and dur and ini >= dur:
+        raise RuntimeError("El inicio del fragmento es mayor que la duración.")
+    if ini is not None or fin is not None:
+        nombre += f" ({_reloj(ini or 0)}-{_reloj(fin or dur)})".replace(":", ".")
 
-        aviso.progreso(0, "Descargando…")
-        with yt_dlp.YoutubeDL(opciones) as ydl:
-            ydl.process_ie_result(dict(info), download=True)
+    def al_descargar(d):
+        if d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            hecho = d.get("downloaded_bytes") or 0
+            pct = int(hecho * 100 / total) if total else -1
+            parte = ""
+            if tipo == "video":
+                fi = d.get("info_dict") or {}
+                if fi.get("vcodec") == "none":
+                    parte = " audio"
+                elif fi.get("acodec") == "none":
+                    parte = " video"
+            aviso.progreso(pct, f"Descargando{parte}…")
 
-        bajados = [os.path.join(trabajo, f) for f in os.listdir(trabajo)
-                   if f.startswith("descarga.") and not f.endswith((".part", ".ytdl", ".tmp", ".temp"))]
-        if not bajados:
-            raise RuntimeError("no se descargó ningún archivo")
-        origen = max(bajados, key=os.path.getsize)
+    def al_procesar(d):
+        if d.get("status") == "started" and d.get("postprocessor") == "Merger":
+            aviso.progreso(-1, "Uniendo video y audio…")
 
-        if tipo == "audio":
-            destino = os.path.join(trabajo, nombre + ".mp3")
-            _a_mp3(origen, destino, CALIDAD_AUDIO[calidad], ini, fin, etiquetas, dur, aviso)
+    opciones.update({
+        "outtmpl": os.path.join(trabajo, "descarga.%(ext)s"),
+        "paths": {"temp": trabajo},
+        "progress_hooks": [al_descargar],
+        "postprocessor_hooks": [al_procesar],
+    })
+    if tipo == "audio":
+        opciones["format"] = _FORMATO_AUDIO
+    else:
+        opciones["format"] = _FORMATO_VIDEO
+        opciones["format_sort"] = _orden_video(CALIDAD_VIDEO[calidad])
+        opciones["merge_output_format"] = "mp4"
+
+    aviso.progreso(0, "Descargando…")
+    with yt_dlp.YoutubeDL(opciones) as ydl:
+        ydl.process_ie_result(dict(info), download=True)
+
+    bajados = [os.path.join(trabajo, f) for f in os.listdir(trabajo)
+               if f.startswith("descarga.") and not f.endswith((".part", ".ytdl", ".tmp", ".temp"))]
+    if not bajados:
+        raise RuntimeError("no se descargó ningún archivo")
+    origen = max(bajados, key=os.path.getsize)
+
+    if tipo == "audio":
+        destino = os.path.join(trabajo, nombre + ".mp3")
+        _a_mp3(origen, destino, CALIDAD_AUDIO[calidad], ini, fin, etiquetas, dur, aviso)
+        os.remove(origen)
+    else:
+        destino = os.path.join(trabajo, nombre + ".mp4")
+        if ini is not None or fin is not None or not origen.endswith(".mp4"):
+            _a_mp4(origen, destino, ini, fin, etiquetas, dur, aviso)
             os.remove(origen)
         else:
-            destino = os.path.join(trabajo, nombre + ".mp4")
-            if ini is not None or fin is not None or not origen.endswith(".mp4"):
-                _a_mp4(origen, destino, ini, fin, etiquetas, dur, aviso)
-                os.remove(origen)
-            else:
-                os.rename(origen, destino)
-                _etiquetar_mp4(destino, etiquetas)
-    except Exception as e:
-        shutil.rmtree(trabajo, ignore_errors=True)
-        raise RuntimeError(mensaje_de_error(f"{e} {logger.ultimo_error}")) from None
+            os.rename(origen, destino)
+            _etiquetar_mp4(destino, etiquetas)
 
     nota = ""
     if tipo == "video" and _codec_video(destino) in ("av1", "libdav1d"):

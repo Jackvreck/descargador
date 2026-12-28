@@ -108,6 +108,19 @@ final class Motor {
         return destino;
     }
 
+    /** Detalle técnico del error (lo que va después de "[detalle] "). */
+    static String detalleDe(Throwable t) {
+        String m = t.getMessage();
+        if (m == null) return t.getClass().getSimpleName();
+        int i = m.indexOf("[detalle] ");
+        if (i >= 0) {
+            String d = m.substring(i + 10).trim();
+            int fin = d.indexOf("\n  File ");  // cortar el traceback de Python si viene
+            return fin > 0 ? d.substring(0, fin).trim() : d;
+        }
+        return m.length() > 400 ? m.substring(0, 400) : m;
+    }
+
     /** Quita el "RuntimeError: " que Python pone delante del mensaje. */
     static String mensajeDe(Throwable t) {
         String m = t.getMessage();
