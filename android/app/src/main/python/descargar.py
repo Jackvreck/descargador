@@ -569,11 +569,15 @@ def terminar(ruta):
 
 
 # Si YouTube falla con sus clientes por defecto, se reintenta con otros
+# (clientes de YouTube, ruta). Ruta None = archivo directo (lo normal),
+# "hls" = por segmentos (otro sistema de YouTube), "18" = formato clásico 360p con audio.
 _INTENTOS_YOUTUBE = (
-    ("default", "-visionos"),                   # recomendado por yt-dlp: visionos da 403 (dic 2026)
-    ("default", "ios_producer", "-visionos"),   # respaldo sugerido por yt-dlp
-    None,                                       # lo que yt-dlp usa por defecto
-    ("tv", "tv_downgraded", "web_safari"),      # otros clientes con JavaScript
+    (("default", "-visionos"), None),                   # recomendado por yt-dlp: visionos da 403 (dic 2026)
+    (("default", "ios_producer", "-visionos"), None),   # respaldo sugerido por yt-dlp
+    (None, None),                                       # lo que yt-dlp usa por defecto
+    (("default", "ios_producer"), "hls"),               # descarga por segmentos HLS
+    (("tv", "tv_downgraded", "web_safari"), None),      # otros clientes con JavaScript
+    (None, "18"),                                       # formato 18: 360p con audio en un solo archivo
 )
 _NO_REINTENTAR = ("private", "unavailable", "not available in your country", "removed", "copyright",
                   "fragmento", "escribe el tiempo", "no space", "confirm your age", "members only",
@@ -598,20 +602,20 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
         raise RuntimeError("El final del fragmento tiene que ser después del inicio.")
 
     _limpiar_trabajos_viejos()
-    intentos = _INTENTOS_YOUTUBE if _usa_youtube(url) else (None,)
+    intentos = _INTENTOS_YOUTUBE if _usa_youtube(url) else ((None, None),)
     ultimo = None
     historial = []
-    for n, clientes in enumerate(intentos):
+    for n, (clientes, ruta) in enumerate(intentos):
         trabajo = os.path.join(_carpeta_trabajos(), uuid.uuid4().hex[:12])
         os.makedirs(trabajo, exist_ok=True)
         logger = _Silencio()
         try:
-            return _intento(url, tipo, calidad, ini, fin, aviso, trabajo, logger, clientes)
+            return _intento(url, tipo, calidad, ini, fin, aviso, trabajo, logger, clientes, ruta)
         except Exception as e:
             shutil.rmtree(trabajo, ignore_errors=True)
             ultimo = _error(e, logger)
             texto_error = str(ultimo).lower()
-            nombre_intento = "+".join(clientes) if clientes else "defecto"
+            nombre_intento = ("+".join(clientes) if clientes else "defecto") + (f" ({ruta})" if ruta else "")
             linea = f"{n + 1}) {nombre_intento}{logger.formato}: {_detalle(str(ultimo).split('[detalle] ', 1)[-1])[:160]}"
             if logger.avisos:
                 linea += "\n   ⚠ " + "\n   ⚠ ".join(logger.avisos)
@@ -632,7 +636,7 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
     raise ultimo
 
 
-def _intento(url, tipo, calidad, ini, fin, aviso, trabajo, logger, clientes):
+def _intento(url, tipo, calidad, ini, fin, aviso, trabajo, logger, clientes, ruta=None):
     import yt_dlp
 
     opciones = _base(logger, clientes)
@@ -679,11 +683,20 @@ def _intento(url, tipo, calidad, ini, fin, aviso, trabajo, logger, clientes):
         "progress_hooks": [al_descargar],
         "postprocessor_hooks": [al_procesar],
     })
-    if tipo == "audio":
+    if ruta == "18":
+        opciones["format"] = "18/b[protocol=https]/b"
+    elif ruta == "hls":
+        opciones["format"] = ("ba[protocol^=m3u8]/b[protocol^=m3u8]" if tipo == "audio"
+                              else "b[protocol^=m3u8]/bv*[protocol^=m3u8]+ba[protocol^=m3u8]")
+        opciones["hls_prefer_native"] = True
+        if tipo == "video":
+            opciones["format_sort"] = _orden_video(CALIDAD_VIDEO[calidad])
+    elif tipo == "audio":
         opciones["format"] = _FORMATO_AUDIO
     else:
         opciones["format"] = _FORMATO_VIDEO
         opciones["format_sort"] = _orden_video(CALIDAD_VIDEO[calidad])
+    if tipo == "video":
         opciones["merge_output_format"] = "mp4"
 
     aviso.progreso(0, "Descargando…")

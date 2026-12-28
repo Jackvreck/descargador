@@ -11,8 +11,8 @@ FFMPEG_COMPONENTS=(
   --enable-avcodec --enable-avformat --enable-avfilter --enable-swresample --enable-swscale
   --enable-libmp3lame
   --enable-protocol=file,pipe
-  --enable-demuxer=mov,matroska,mp3,aac,ogg,wav,flac,webm_dash_manifest
-  --enable-muxer=mp4,ipod,mov,mp3,matroska,webm,adts,ogg,opus,wav
+  --enable-demuxer=mov,matroska,mp3,aac,ogg,wav,flac,webm_dash_manifest,mpegts
+  --enable-muxer=mp4,ipod,mov,mp3,matroska,webm,adts,ogg,opus,wav,mpegts
   --enable-decoder=aac,aac_latm,opus,vorbis,mp3,mp3float,flac,pcm_s16le,pcm_f32le
   --enable-encoder=libmp3lame,aac,pcm_s16le
   --enable-parser=aac,aac_latm,h264,hevc,vp8,vp9,av1,opus,vorbis,mpegaudio,flac
