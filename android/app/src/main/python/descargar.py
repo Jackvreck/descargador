@@ -576,6 +576,14 @@ _INTENTOS_YOUTUBE = (
     (("android", "web"), None),         # igual que el programa de la PC
     (None, "18"),                       # formato 18: 360p con audio, el último en caer con SABR
 )
+# Para AUDIO: YouTube rechaza a veces el pedido de "solo audio" (400/403) pero deja pasar
+# el mismo audio cuando se pide junto con video. Así que primero se baja el video más
+# liviano (144p) + el audio, igual que el modo Video, y de ahí se saca el MP3.
+_INTENTOS_YOUTUBE_AUDIO = (
+    (("default", "-visionos"), "via_video"),
+    (("default", "-visionos"), None),   # solo audio, por si el anterior falla
+    (None, "18"),
+)
 # Pausa entre intentos: muchos pedidos seguidos hacen que YouTube bloquee la conexión
 _PAUSA_ENTRE_INTENTOS = 4
 _NO_REINTENTAR = ("private", "unavailable", "not available in your country", "removed", "copyright",
@@ -601,7 +609,12 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
         raise RuntimeError("El final del fragmento tiene que ser después del inicio.")
 
     _limpiar_trabajos_viejos()
-    intentos = _INTENTOS_YOUTUBE if _usa_youtube(url) else ((None, None),)
+    if not _usa_youtube(url):
+        intentos = ((None, None),)
+    elif tipo == "audio":
+        intentos = _INTENTOS_YOUTUBE_AUDIO
+    else:
+        intentos = _INTENTOS_YOUTUBE
     ultimo = None
     historial = []
     for n, (clientes, ruta) in enumerate(intentos):
@@ -687,7 +700,12 @@ def _intento(url, tipo, calidad, ini, fin, aviso, trabajo, logger, clientes, rut
         "progress_hooks": [al_descargar],
         "postprocessor_hooks": [al_procesar],
     })
-    if ruta == "18":
+    if ruta == "via_video" and tipo == "audio":
+        # Igual que el modo Video pero con el video más liviano: el MP3 sale del audio
+        opciones["format"] = _FORMATO_VIDEO
+        opciones["format_sort"] = _orden_video(144)
+        opciones["merge_output_format"] = "mp4"
+    elif ruta == "18":
         opciones["format"] = "18/b[protocol=https]/b"
     elif ruta == "hls":
         opciones["format"] = ("ba[protocol^=m3u8]/b[protocol^=m3u8]" if tipo == "audio"
