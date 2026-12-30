@@ -572,15 +572,12 @@ def terminar(ruta):
 # (clientes de YouTube, ruta). Ruta None = archivo directo (lo normal),
 # "hls" = por segmentos (otro sistema de YouTube), "18" = formato clásico 360p con audio.
 _INTENTOS_YOUTUBE = (
-    (("android", "web"), None),                         # igual que el programa de la PC (funciona allí)
-    (("android",), None),                               # solo el cliente android
-    (("default", "-visionos"), None),                   # recomendado por yt-dlp: visionos da 403 (dic 2026)
-    (("default", "ios_producer", "-visionos"), None),   # respaldo sugerido por yt-dlp
-    (None, None),                                       # lo que yt-dlp usa por defecto
-    (("default", "ios_producer"), "hls"),               # descarga por segmentos HLS
-    (("tv", "tv_downgraded", "web_safari"), None),      # otros clientes con JavaScript
-    (None, "18"),                                       # formato 18: 360p con audio en un solo archivo
+    (("default", "-visionos"), None),   # recomendado por yt-dlp (visionos da 403 desde dic 2026)
+    (("android", "web"), None),         # igual que el programa de la PC
+    (None, "18"),                       # formato 18: 360p con audio, el último en caer con SABR
 )
+# Pausa entre intentos: muchos pedidos seguidos hacen que YouTube bloquee la conexión
+_PAUSA_ENTRE_INTENTOS = 4
 _NO_REINTENTAR = ("private", "unavailable", "not available in your country", "removed", "copyright",
                   "fragmento", "escribe el tiempo", "no space", "confirm your age", "members only",
                   "join this channel", "premiere", "live event will begin")
@@ -630,10 +627,15 @@ def descargar(texto, tipo, calidad, desde, hasta, aviso):
             if n == 0:
                 shutil.rmtree(os.path.join(motor._ESTADO["files"], "cache-ytdlp"), ignore_errors=True)
             aviso.progreso(-1, f"Reintentando ({n + 2}/{len(intentos)})…")
+            time.sleep(_PAUSA_ENTRE_INTENTOS)
     if _usa_youtube(url):
         historial.append(arreglos.resumen())
     if len(historial) > 1:
         amigable = str(ultimo).split("\n[detalle] ", 1)[0]
+        if all(("403" in h or "400" in h or "missing a url" in h.lower() or "not available" in h)
+               for h in historial if h[:1].isdigit()):
+            amigable = ("YouTube está bloqueando las descargas desde esta conexión. "
+                        "Prueba con datos móviles o espera unas horas.")
         raise RuntimeError(f"{amigable}\n[detalle] " + "\n".join(historial))
     raise ultimo
 
